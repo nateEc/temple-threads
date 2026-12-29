@@ -12,7 +12,7 @@ cp assets/Temple.icns serve.py index.html "$app/Contents/Resources/"
 
 xcrun --sdk macosx swiftc -Osize -target "$(uname -m)-apple-macosx15.0" \
     main.swift SideChats.swift MenuWindow.swift Theme.swift CodexAppearance.swift AppearanceView.swift \
-    StatusMark.swift UnreadState.swift -o "$app/Contents/MacOS/TempleThreads"
+    StatusMark.swift UnreadState.swift Monitoring.swift WatchList.swift -o "$app/Contents/MacOS/TempleThreads"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 

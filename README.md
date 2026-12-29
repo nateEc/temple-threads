@@ -9,6 +9,7 @@
 
 <p align="center">
   <a href="#install">Install</a> &nbsp; · &nbsp;
+  <a href="#auto-watch">Auto Watch</a> &nbsp; · &nbsp;
   <a href="#find-a-side-chat">Find a side chat</a> &nbsp; · &nbsp;
   <a href="#appearance">Appearance</a> &nbsp; · &nbsp;
   <a href="#dashboard">Dashboard</a> &nbsp; · &nbsp;
@@ -36,7 +37,21 @@ The installer builds the app on your Mac, puts it in `~/Applications`, and start
 2. Expand a main thread, check the side chats you care about, and click **Save changes**.
 3. If you want macOS alerts, allow notifications and use **Test alert** to try the round trip back to Codex.
 
-Your watch list starts empty. Adding a chat sets a baseline so you won’t get a backlog of old alerts.
+Your watch list starts empty. Adding an existing chat won’t trigger alerts for past results. The installer verifies that both processes are running and that the dashboard on port 8764 belongs to this installation. If startup fails during an upgrade, it restores the previous installation.
+
+## Auto Watch
+
+**Pick a project once.** Open **Add side chats…** and use the **Auto Watch** column next to a main thread. Click **Save changes** to apply your choice.
+
+| Mode | What gets watched |
+| --- | --- |
+| Manual | Only the side chats you check. |
+| **New side chats** (default) | Your picks and every side chat created under that main thread after you save. |
+| All side chats | All current and future side chats under that main thread, even if a search hides some rows. |
+
+Selecting your first chat in a group sets it to **New**. Upgrading from v1.2 keeps your picks and starts **New** for those groups on first launch. Other groups stay manual. Reviving an older conversation won’t add it.
+
+Uncheck a chat to exclude it. Switch a group to **Manual** to stop automatic additions and keep your picks. The menu bar app checks for new chats and title changes every three seconds. When you reopen it, it also picks up chats created while it was closed.
 
 ## Unread results
 
@@ -44,11 +59,13 @@ Your watch list starts empty. Adding a chat sets a baseline so you won’t get a
 
 **Keep notifications off and still see what finished.** A red dot appears on the menu bar icon and next to each side chat with a new result. In the picker, a collapsed main thread shows a dot if any of its side chats has an unread result.
 
-Opening the menu leaves the dots in place. Open a side chat from the menu or a notification to clear its dot. Already saw the result in Codex? Click the red dot beside the chat, or right-click the row and choose **Mark as read**. The menu bar dot stays until you’ve cleared every unread result, even across restarts.
+Opening the menu leaves the dots in place. Open a side chat from the menu or a notification to clear its dot. Already saw the result in Codex? Click its red dot in the menu or picker, or right-click the menu row and choose **Mark as read**.
+
+Unread dots survive restarts. Turning notifications back on won’t replay alerts for results the app already recorded while muted.
 
 ## Find a side chat
 
-![The native side chat picker with Checkout redesign expanded, creation dates and recent activity in separate columns, and one pending addition](docs/images/side-chats.png)
+![The side chat picker with Checkout redesign expanded, creation and activity dates, and an Auto Watch control for each main thread](docs/images/side-chats.png)
 
 **Already closed the chat?** If Codex still has it in local history, you can find it here. Search by title, creation date, ID, or a pasted `codex://threads/…` link. A main thread link reveals its side chats. A side chat link goes straight to the matching row.
 
@@ -85,9 +102,9 @@ The app checks every three seconds. It remembers the latest finished turn ID in 
 
 ## Privacy
 
-- **Read-only access to Codex.** The picker reads thread names, relationships, and dates from `~/.codex/state_5.sqlite`. The dashboard reads turn metadata from `~/.codex/thread_history_1.sqlite`. Neither component writes to Codex.
+- **Read-only access to Codex.** The picker and Auto Watch read thread names, relationships, and dates from `~/.codex/state_5.sqlite`. The dashboard reads turn metadata from `~/.codex/thread_history_1.sqlite`. Neither component writes to Codex.
 - **Optional appearance sync.** Only **Follow Codex** reads appearance settings from `~/.codex/config.toml`. The app writes the active mode, three colors, font names, and sizes to `appearance.json` next to the watch list. The dashboard serves just those appearance fields alongside chat status.
-- **Stored locally.** The watch list lives in `~/Library/Application Support/Temple Threads/tracked.json`. macOS preferences hold your appearance choices, unread state, and last seen turn IDs. No analytics, account setup, or API key.
+- **Stored locally.** The watch list and rules live in `~/Library/Application Support/Temple Threads/tracked.json`. The previous copy is saved as `tracked.previous.json`. macOS preferences hold your appearance choices, unread state, and last seen turn IDs. No analytics, account setup, or API key.
 - **Visible locally.** The dashboard listens only on `127.0.0.1:8764`. Other software on the same Mac can read its status endpoint. Chat titles can include prompt text and may appear in notifications. Hide notification previews before screen sharing.
 
 ## Maintenance
@@ -104,7 +121,8 @@ Uninstall keeps your watch list and preferences. **Quit** exits the menu bar app
 <details>
 <summary><strong>Troubleshooting</strong></summary>
 
-- **Reconnecting** — Check that port 8764 is free before installing. If the local dashboard does not open, rerun `make install` from a Terminal in your Mac login session.
+- **Reconnecting** — Check the reason and last successful check in the menu, then choose **Retry**. If the dashboard won’t start, check port 8764 and rerun `make install` in your Mac login session.
+- **Unreadable watch list** — Choose **Restore…** in the menu when a backup is available. The app keeps a copy of the damaged file alongside it.
 - **Missing chats or stale status** — Only locally recorded side chats are supported. An unexpected Codex exit can leave the last turn marked as running. Codex can also change its internal database schema between versions.
 - **No notification** — Check System Settings → Notifications → Temple Threads and Focus settings. Run **Test alert** with at least one chat selected.
 - **A link won’t open** — Make sure the Codex desktop app is installed and handles `codex://` links.

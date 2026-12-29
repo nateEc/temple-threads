@@ -1,21 +1,5 @@
 import Foundation
-import SQLite3
 import SwiftUI
-
-struct SideChat: Codable, Identifiable, Equatable {
-    let id, title, parent, group: String
-
-    static let file = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/Temple Threads/tracked.json")
-
-    static func load() throws -> [SideChat] {
-        try JSONDecoder().decode([SideChat].self, from: Data(contentsOf: file))
-    }
-
-    static func save(_ selection: [SideChat]) throws {
-        try JSONEncoder().encode(selection).write(to: file, options: .atomic)
-    }
-}
 
 struct Candidate: Identifiable {
     let chat: SideChat
@@ -59,45 +43,10 @@ struct Candidate: Identifiable {
     }
 
     static func catalog() throws -> [Candidate] {
-        let path = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".codex/state_5.sqlite").path
-        var db: OpaquePointer?
-        defer { sqlite3_close(db) }
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-            throw CocoaError(.fileReadNoPermission)
-        }
-        sqlite3_busy_timeout(db, 1200)
-        let sql = """
-            SELECT t.id, COALESCE(NULLIF(t.name,''), substr(t.title,1,90), ''),
-                   t.attached_thread_parent_id, COALESCE(NULLIF(p.name,''), substr(p.title,1,90), ''),
-                   COALESCE(NULLIF(t.recency_at,0), t.created_at), t.created_at
-            FROM threads t LEFT JOIN threads p ON p.id = t.attached_thread_parent_id
-            WHERE t.attached_thread_parent_id IS NOT NULL AND t.thread_source = 'user'
-            ORDER BY 5 DESC, t.id
-            """
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        defer { sqlite3_finalize(statement) }
-        func text(_ column: Int32) -> String {
-            String(cString: sqlite3_column_text(statement, column))
-        }
-        var entries: [Candidate] = []
-        while true {
-            let result = sqlite3_step(statement)
-            if result == SQLITE_DONE { return entries }
-            guard result == SQLITE_ROW else { throw CocoaError(.fileReadUnknown) }
-            let id = text(0).lowercased()
-            let parent = text(2).lowercased()
-            guard UUID(uuidString: id) != nil, UUID(uuidString: parent) != nil else { continue }
-            let chat = SideChat(id: id, title: text(1).isEmpty ? id : text(1),
-                                parent: parent, group: text(3).isEmpty ? parent : text(3))
-            func date(_ column: Int32) -> Date? {
-                let seconds = sqlite3_column_double(statement, column)
-                return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
-            }
-            entries.append(Candidate(chat: chat, date: date(4), createdAt: date(5)))
+        try CatalogEntry.read().map { entry in
+            Candidate(chat: entry.chat,
+                      date: entry.active > 0 ? Date(timeIntervalSince1970: entry.active) : nil,
+                      createdAt: entry.created > 0 ? Date(timeIntervalSince1970: entry.created) : nil)
         }
     }
 }
@@ -123,7 +72,8 @@ struct ChatGroup: Identifiable {
 struct SideChatPicker: View {
     @Environment(\.threadTheme) private var theme
     @Environment(UnreadState.self) private var unread
-    let onSave: ([SideChat], [SideChat]) -> Void
+    let onSave: (WatchList, Set<String>, [String: WatchMode], [Candidate]) throws -> Void
+    let onRead: (String) -> Void
     let close: () -> Void
     @State private var choices: [Candidate] = []
     @State private var groups: [ChatGroup] = []
@@ -131,14 +81,19 @@ struct SideChatPicker: View {
     @State private var expanded = Set<String>()
     @State private var collapsedMatches = Set<String>()
     @State private var term = ""
-    @State private var original: [SideChat] = []
+    @State private var original = WatchList()
+    @State private var modes: [String: WatchMode] = [:]
+    @State private var implicitNew = Set<String>()
     @State private var selected = Set<String>()
     @State private var search = ""
     @State private var trackedOnly = false
     @State private var position = ScrollPosition(edge: .top)
     @State private var message: String?
     @State private var ready = false
+    @State private var compact = false
     @FocusState private var typing: Bool
+
+    private var activityWidth: CGFloat { compact ? 104 : theme.metaWidth }
 
     private func filter(_ value: String) {
         let query = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -156,7 +111,8 @@ struct SideChatPicker: View {
         ready = false
         message = nil
         do {
-            let tracked = try SideChat.load()
+            let watchList = try WatchList.load()
+            let tracked = watchList.chats
             let (entries, sections) = try await Task.detached(priority: .userInitiated) {
                 var catalog = try Candidate.catalog()
                 let available = Set(catalog.map(\.id))
@@ -169,7 +125,9 @@ struct SideChatPicker: View {
             groups = sections
             term = ""
             filter(search)
-            original = tracked
+            original = watchList
+            modes = watchList.modes
+            implicitNew.removeAll()
             selected = Set(tracked.map(\.id))
             ready = true
             typing = true
@@ -180,22 +138,42 @@ struct SideChatPicker: View {
 
     private func save() {
         do {
-            guard try SideChat.load() == original else {
-                message = "The selection changed. Reopen this window to load it."
-                return
-            }
-            let previous = Set(original.map(\.id))
-            let added = choices.map(\.chat).filter { selected.contains($0.id) && !previous.contains($0.id) }
-            let next = original.filter { selected.contains($0.id) } + added
-            try SideChat.save(next)
-            onSave(original, next)
+            try onSave(original, selected, modes, choices)
             close()
         } catch {
             message = "Could not save changes. \(error.localizedDescription)"
         }
     }
 
-    private var originalIDs: Set<String> { Set(original.map(\.id)) }
+    private func select(_ item: Candidate, checked: Bool) {
+        let parent = item.chat.parent
+        if checked {
+            selected.insert(item.id)
+            // Picking the first chat starts watching future siblings. Preserve a
+            // previous manual choice, including one made before this edit.
+            if modes[parent] == nil && !original.chats.contains(where: { $0.parent == parent }) {
+                modes[parent] = .new
+                implicitNew.insert(parent)
+            }
+        } else {
+            selected.remove(item.id)
+            // Undo an incidental default, but never disable an explicit rule.
+            if implicitNew.contains(parent),
+               !choices.contains(where: { $0.chat.parent == parent && selected.contains($0.id) }) {
+                modes.removeValue(forKey: parent)
+                implicitNew.remove(parent)
+            }
+        }
+    }
+
+    private func setMode(_ mode: WatchMode, for parent: String) {
+        implicitNew.remove(parent)
+        modes[parent] = mode
+        if mode == .all {
+            // A search narrows the displayed rows, not the scope of the rule.
+            selected.formUnion(choices.lazy.filter { $0.chat.parent == parent }.map(\.id))
+        }
+    }
 
     private var header: some View {
         HStack(spacing: 12) {
@@ -265,7 +243,7 @@ struct SideChatPicker: View {
             trackedOnly = selectedOnly
         } label: {
             HStack(spacing: 7) {
-                Text(title).font(theme.tab)
+                Text(title).font(theme.tab).lineLimit(1).minimumScaleFactor(0.8)
                 Text(count, format: .number)
                     .font(theme.counter).monospacedDigit()
                     .frame(minWidth: 10).padding(.horizontal, 6).frame(height: 19)
@@ -286,18 +264,34 @@ struct SideChatPicker: View {
     }
 
     private var tabs: some View {
-        HStack(spacing: 24) {
-            tab("All threads", count: groups.count, selectedOnly: false)
-            tab("Selected", count: selected.count, selectedOnly: true)
+        HStack(spacing: 0) {
+            HStack(spacing: compact ? 12 : 20) {
+                tab("All threads", count: groups.count, selectedOnly: false)
+                tab("Selected", count: selected.count, selectedOnly: true)
+            }
             Spacer(minLength: 0)
-            if !term.isEmpty {
+            if !term.isEmpty && (!compact || trackedOnly) {
                 let count = trackedOnly ? filteredSelection.count : matchingGroups.reduce(0) { $0 + $1.chats.count }
                 Text(count == 1 ? "1 match" : "\(count) matches")
+                    .lineLimit(1).minimumScaleFactor(0.75).padding(.horizontal, 8)
+            }
+            if !trackedOnly {
+                Text("Auto Watch")
+                    .lineLimit(1).minimumScaleFactor(0.8).frame(width: theme.watchWidth)
+                    .help("Choose which side chats to watch in each main thread")
             }
             HStack(spacing: 5) {
-                Image(systemName: "clock").accessibilityHidden(true)
-                Text("Last active")
-            }.help("Sorted by recent side chat activity")
+                if compact && !trackedOnly && !term.isEmpty {
+                    let count = matchingGroups.reduce(0) { $0 + $1.chats.count }
+                    Text(count == 1 ? "1 match" : "\(count) matches")
+                } else {
+                    Image(systemName: "clock").accessibilityHidden(true)
+                    Text("Last active")
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .frame(width: activityWidth, alignment: .trailing)
+            .help("Sorted by recent side chat activity")
         }
         .font(theme.caption).foregroundStyle(theme.muted)
         .padding(.horizontal, theme.gutter)
@@ -312,10 +306,7 @@ struct SideChatPicker: View {
         let checked = selected.contains(item.id)
         let isUnread = unread.ids.contains(item.id)
         let details = isUnread ? "Unread\n" + item.details : item.details
-        let binding = Binding<Bool>(get: { selected.contains(item.id) }, set: { value in
-            if value { selected.insert(item.id) }
-            else { selected.remove(item.id) }
-        })
+        let binding = Binding<Bool>(get: { selected.contains(item.id) }, set: { select(item, checked: $0) })
         return Button { binding.wrappedValue.toggle() } label: {
             HStack(spacing: 0) {
                 if !showParent {
@@ -325,14 +316,12 @@ struct SideChatPicker: View {
                 }
                 HStack(spacing: 12) {
                     CheckBox(checked: checked)
+                    if isUnread { Color.clear.frame(width: 8, height: 8) }
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            MatchTitle(text: item.chat.title, term: term)
-                                .font(theme.body)
-                                .foregroundStyle(checked ? theme.strong : theme.ink)
-                                .lineLimit(1)
-                            if isUnread { UnreadDot() }
-                        }
+                        MatchTitle(text: item.chat.title, term: term)
+                            .font(theme.body)
+                            .foregroundStyle(checked ? theme.strong : theme.ink)
+                            .lineLimit(1)
                         if showParent {
                             HStack(spacing: 5) {
                                 Image(systemName: "arrow.turn.down.right")
@@ -343,12 +332,12 @@ struct SideChatPicker: View {
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
                         if !item.created.isEmpty {
-                            Text("Created \(item.created)").lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
+                            Text(compact ? item.created : "Created \(item.created)")
+                                .lineLimit(1).minimumScaleFactor(0.75)
                         }
-                        Text(item.activity).font(theme.code()).lineLimit(1).minimumScaleFactor(0.52)
-                            .frame(width: theme.metaWidth, alignment: .trailing)
+                        activityLabel(item.activity)
                     }
-                    .font(theme.caption).monospacedDigit().foregroundStyle(theme.muted)
+                    .font(theme.caption).monospacedDigit().foregroundStyle(theme.muted).layoutPriority(1)
                 }
                 .padding(.horizontal, 12)
                 .frame(height: showParent ? 61 : 44)
@@ -369,6 +358,23 @@ struct SideChatPicker: View {
             Toggle(isOn: binding) { Text(details) }
         }
         .help(details)
+        .overlay(alignment: .leading) {
+            // Keep the dot's hit target separate from the selection toggle.
+            if isUnread {
+                Button { onRead(item.id) } label: {
+                    UnreadDot().frame(width: 28, height: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, (showParent ? 0 : 58) + 30)
+                .accessibilityLabel("Mark \(item.chat.title) as read")
+                .help("Mark as read")
+            }
+        }
+    }
+
+    private func activityLabel(_ value: String) -> some View {
+        Text(value).font(theme.code()).lineLimit(1).minimumScaleFactor(0.45)
+            .frame(width: activityWidth - 10, alignment: .trailing).padding(.leading, 10)
     }
 
     private func groupHeader(_ group: ChatGroup, isOpen: Bool) -> some View {
@@ -387,32 +393,36 @@ struct SideChatPicker: View {
             }
         } label: {
             HStack(spacing: 0) {
-                DisclosureArrow(expanded: isOpen).frame(width: 12)
-                Image(systemName: isOpen ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
-                    .font(theme.symbol)
-                    .foregroundStyle(isOpen ? theme.accent : theme.muted)
-                    .frame(width: 20).padding(.leading, 12).padding(.trailing, 11)
+                DisclosureArrow(expanded: isOpen).frame(width: 12).padding(.trailing, 12)
+                if !compact {
+                    Image(systemName: isOpen ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
+                        .font(theme.symbol)
+                        .foregroundStyle(isOpen ? theme.accent : theme.muted)
+                        .frame(width: 20).padding(.trailing, 11)
+                }
                 MatchTitle(text: group.title, term: term)
                     .font(theme.thread).foregroundStyle(theme.strong).lineLimit(1)
                 if hasUnread { UnreadDot().padding(.leading, 6) }
                 Spacer(minLength: 10)
-                if marked > 0 {
-                    HStack(spacing: 4) {
+                HStack(spacing: 4) {
+                    if marked > 0 {
                         Image(systemName: "checkmark").font(theme.tick)
-                        Text("\(marked) selected")
+                        Text("\(marked) / \(count)")
+                    } else {
+                        Text(quantity)
                     }
-                    .foregroundStyle(theme.accent)
-                    .padding(.trailing, 16).fixedSize()
                 }
-                Text(quantity).lineLimit(1).minimumScaleFactor(0.75).frame(width: 76, alignment: .trailing)
-                Text(activity).font(theme.code()).lineLimit(1).minimumScaleFactor(0.52)
-                    .frame(width: theme.metaWidth, alignment: .trailing)
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .foregroundStyle(marked > 0 ? theme.accent : theme.muted)
+                .frame(width: compact ? 60 : 70, alignment: .trailing)
+                .padding(.trailing, (compact ? 6 : 12) + theme.watchWidth)
+                activityLabel(activity)
             }
             .font(theme.caption).monospacedDigit().foregroundStyle(theme.muted)
             .frame(height: 49).padding(.horizontal, 12)
             .background(theme.ink.opacity(isOpen ? 0.085 : 0), in: RoundedRectangle(cornerRadius: 10))
             .overlay(alignment: .bottom) {
-                if !isOpen { PickerRule().padding(.leading, 67).padding(.trailing, 12) }
+                if !isOpen { PickerRule().padding(.leading, compact ? 36 : 67).padding(.trailing, 12) }
             }
             .contentShape(Rectangle())
         }
@@ -420,6 +430,15 @@ struct SideChatPicker: View {
         .accessibilityLabel("\(group.title), \(quantity), \(marked) selected, last active \(activity)")
         .accessibilityValue(isOpen ? "Expanded" : (hasUnread ? "Collapsed, unread side chats" : "Collapsed"))
         .help(group.title + "\n" + group.id)
+        .overlay(alignment: .trailing) {
+            WatchControl(
+                group: group.title,
+                count: term.isEmpty ? count : groups.first { $0.id == group.id }?.chats.count ?? count,
+                mode: modes[group.id] ?? .manual,
+                choose: { setMode($0, for: group.id) }
+            )
+            .padding(.trailing, activityWidth + 12)
+        }
     }
 
     private var emptyState: some View {
@@ -476,15 +495,18 @@ struct SideChatPicker: View {
     }
 
     private var footer: some View {
-        let previous = originalIDs
+        let previous = Set(original.chats.map(\.id))
         let additions = selected.subtracting(previous).count
         let removals = previous.subtracting(selected).count
-        let dirty = additions + removals > 0
+        let initialModes = original.modes
+        let changed = modes.count { id, mode in (initialModes[id] ?? .manual) != mode }
+        let dirty = additions + removals + changed > 0
         let count = groups.count { group in group.chats.contains { selected.contains($0.id) } }
         let chats = selected.count == 1 ? "1 chat" : "\(selected.count) chats"
         let threads = count == 1 ? "1 thread" : "\(count) threads"
         let changes = [additions > 0 ? "\(additions) added" : nil,
-                       removals > 0 ? "\(removals) removed" : nil].compactMap { $0 }
+                       removals > 0 ? "\(removals) removed" : nil,
+                       changed > 0 ? "Auto Watch updated" : nil].compactMap { $0 }
         return HStack(spacing: 10) {
             if ready {
                 Image(systemName: selected.isEmpty ? "bell.slash" : "bell.badge")
@@ -496,7 +518,7 @@ struct SideChatPicker: View {
                         Text(changes.joined(separator: ", "))
                             .font(theme.caption).foregroundStyle(theme.muted)
                     }
-                }.monospacedDigit()
+                }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             }
             Spacer(minLength: 6)
             Button("Cancel", action: close)
@@ -552,8 +574,89 @@ struct SideChatPicker: View {
             footer
         }
         .frame(minWidth: 520, minHeight: 370)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 620 } action: { compact = $0 }
         .foregroundStyle(theme.ink).tint(theme.accent).background(theme.background)
         .task { await load() }
+    }
+}
+
+private struct WatchControl: View {
+    @Environment(\.threadTheme) private var theme
+    let group: String
+    let count: Int
+    let mode: WatchMode
+    let choose: (WatchMode) -> Void
+    @State private var open = false
+
+    private var compactLabel: String {
+        switch mode {
+        case .manual: return "Manual"
+        case .new: return "New"
+        case .all: return "All"
+        }
+    }
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack(spacing: 5) {
+                if mode != .manual {
+                    Image(systemName: "bolt.fill").font(theme.tick)
+                }
+                Text(compactLabel).lineLimit(1).minimumScaleFactor(0.78)
+                    .font(mode == .manual ? theme.caption : theme.counter)
+                Image(systemName: "chevron.down").font(theme.tick)
+            }
+            .foregroundStyle(mode == .manual ? theme.muted : theme.accent)
+            .frame(width: theme.watchWidth - 12, height: 27)
+            .background((mode == .manual ? theme.ink.opacity(0.055) : theme.accent.opacity(0.11)),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PickerRowStyle())
+        .frame(width: theme.watchWidth)
+        .accessibilityLabel("Auto Watch for \(group)")
+        .accessibilityValue(compactLabel)
+        .help("Auto Watch for \(group)")
+        .popover(isPresented: $open) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Auto Watch").font(theme.thread).foregroundStyle(theme.strong)
+                    .padding(.horizontal, 10).padding(.top, 6)
+                Text(group).font(theme.caption).foregroundStyle(theme.muted)
+                    .lineLimit(1).padding(.horizontal, 10).padding(.bottom, 6)
+                PickerRule().padding(.horizontal, 10).padding(.bottom, 3)
+                option(.manual, "Manual", "Watch only the chats you select.")
+                option(.new, "New side chats", "Keep your picks and add future chats.")
+                option(.all, "All side chats", count == 1
+                    ? "Add this chat and all future chats."
+                    : "Add all \(count) chats and all future chats.")
+            }
+            .padding(10).frame(width: 320, alignment: .leading)
+            .background(theme.background)
+        }
+    }
+
+    private func option(_ value: WatchMode, _ title: String, _ detail: String) -> some View {
+        Button {
+            choose(value)
+            open = false
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(theme.tab).foregroundStyle(value == mode ? theme.accent : theme.strong)
+                    Text(detail).font(theme.caption).foregroundStyle(theme.muted)
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                if value == mode {
+                    Image(systemName: "checkmark").font(theme.tab).foregroundStyle(theme.accent)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 9)
+            .background(theme.accent.opacity(mode == value ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PickerRowStyle())
+        .accessibilityAddTraits(value == mode ? .isSelected : [])
     }
 }
 
@@ -572,6 +675,7 @@ private extension ThreadTheme {
     var symbol: Font { .system(size: 15, weight: .medium) }
     var tick: Font { .system(size: 10, weight: .bold) }
     var gutter: CGFloat { 24 }
+    var watchWidth: CGFloat { 98 }
     var metaWidth: CGFloat { min(162, max(110, CGFloat(values.codeSize) * 9.2)) }
 }
 

@@ -3,31 +3,6 @@ import SwiftUI
 import UserNotifications
 import Combine
 
-struct Turn: Decodable, Equatable {
-    let id: String
-    let status: String
-    let duration: Int?
-
-    var label: String {
-        switch status {
-        case "completed": return "Completed"
-        case "interrupted": return "Interrupted"
-        case "failed": return "Failed"
-        default: return "Idle"
-        }
-    }
-}
-
-struct Session: Decodable, Identifiable, Equatable {
-    let id, title, parent, group, state: String
-    let started: Double?
-    let last: Turn?
-}
-
-struct Snapshot: Decodable {
-    let threads: [Session]
-}
-
 let dashboard = URL(string: "http://127.0.0.1:8764/")!
 let center = UNUserNotificationCenter.current()
 let defaults = UserDefaults.standard
@@ -60,7 +35,11 @@ func notification(for session: Session, test: Bool = false) -> UNNotificationReq
 
 final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     @Published var sessions: [Session] = []
-    @Published var online = false
+    @Published private(set) var issue: ServiceIssue? = .starting
+    @Published private(set) var catalogWarning: String?
+    @Published private(set) var autoCount = 0
+    private(set) var lastSuccess: Date?
+    var online: Bool { issue == nil }
     let unread = UnreadState()
     @Published var permission: UNAuthorizationStatus = .notDetermined
     @Published var errorMessage: String?
@@ -75,7 +54,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     private var themeObserver: AnyCancellable?
     private var selectionRevision = 0
     private var fetching = false
-    private var queued: [String: Session] = [:]
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3"
     private let client = URLSession(configuration: .ephemeral)
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -141,11 +120,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
                     self.permission = settings.authorizationStatus
                     defaults.set(self.permission.rawValue, forKey: "notificationAuthorization")
                 }
-                if self.permitted {
-                    for session in self.queued.values { self.send(session) }
-                    self.queued.removeAll()
-                    self.testIfRequested()
-                }
+                self.testIfRequested()
             }
         }
     }
@@ -210,7 +185,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
             picker.makeKeyAndOrderFront(nil)
             return
         }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 704, height: 623),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 623),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "Side chats — Temple Threads"
         window.titleVisibility = .hidden
@@ -218,9 +193,13 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed = false
         style(window, appearance.theme)
-        let view = SideChatPicker(onSave: { [weak self] before, after in
-            self?.applySelection(before: before, after: after)
-        }, close: { [weak window] in window?.close() })
+        let view = SideChatPicker(onSave: { [weak self] original, selected, modes, choices in
+            let latest = try WatchList.load()
+            var next = latest
+            try next.apply(original: original, selected: selected, modes: modes, choices: choices.map(\.chat))
+            try next.save(replacing: latest)
+            self?.applySelection(removed: latest.ids.subtracting(next.ids))
+        }, onRead: { [weak self] in self?.markRead($0) }, close: { [weak window] in window?.close() })
         window.contentView = NSHostingView(rootView: Themed(store: appearance) { view }.environment(unread))
         window.contentMinSize = NSSize(width: 520, height: 370)
         window.center()
@@ -229,12 +208,9 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         window.makeKeyAndOrderFront(nil)
     }
 
-    func applySelection(before: [SideChat], after: [SideChat]) {
+    func applySelection(removed: Set<String>) {
         selectionRevision += 1
-        let ids = Set(after.map(\.id))
-        let removed = Set(before.map(\.id)).subtracting(ids)
         for id in removed {
-            queued.removeValue(forKey: id)
             center.removeDeliveredNotifications(withIdentifiers: ["turn." + id, "test." + id])
         }
         unread.remove(removed)
@@ -243,46 +219,104 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         refresh()
     }
 
+    func restoreWatchList() {
+        panel.dismiss()
+        let alert = NSAlert()
+        alert.messageText = "Restore the previous watch list?"
+        alert.informativeText = "This restores the last saved selection and Auto Watch settings. A copy of the unreadable file will be kept."
+        alert.addButton(withTitle: "Restore")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            let restored = try WatchList.restore()
+            let previous = unread.ids.union(sessions.map(\.id))
+            errorMessage = nil
+            applySelection(removed: previous.subtracting(restored.ids))
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
     func refresh() {
         appearance.refresh()
         guard !fetching else { return }
         fetching = true
         let revision = selectionRevision
-        let request = URLRequest(url: dashboard.appendingPathComponent("status"),
-                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
-        client.dataTask(with: request) { data, response, _ in
-            let snapshot = data.flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
-            DispatchQueue.main.async {
-                self.fetching = false
-                if revision != self.selectionRevision {
-                    self.refresh()
-                    return
-                }
-                guard (response as? HTTPURLResponse)?.statusCode == 200,
-                      let snapshot else {
-                    if self.online {
-                        self.online = false
-                        self.updateMenu()
-                    }
-                    return
-                }
-                self.receive(snapshot)
+        Task { @MainActor in
+            defer {
+                fetching = false
+                if revision != selectionRevision { refresh() }
             }
-        }.resume()
+            do {
+                let current = try WatchList.load()
+                var list = current
+                var warning: String?
+                if !current.chats.isEmpty || !current.modes.isEmpty {
+                    let entries = await Task.detached(priority: .utility) { try? CatalogEntry.read() }.value
+                    guard revision == selectionRevision else { return }
+                    if let entries {
+                        list.reconcile(entries)
+                        if list != current {
+                            do {
+                                try list.save(replacing: current)
+                            } catch {
+                                list = current
+                                warning = "Can’t save new side chats. Check access to the watch list."
+                            }
+                        }
+                    } else {
+                        warning = "Can’t read the Codex catalog. Auto Watch and title updates are paused."
+                    }
+                }
+                if warning != catalogWarning { catalogWarning = warning }
+                if autoCount != list.modes.count { autoCount = list.modes.count }
+                let request = URLRequest(url: dashboard.appendingPathComponent("status"),
+                                         cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+                let (data, response) = try await client.data(for: request)
+                guard revision == selectionRevision else { return }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let snapshot = try Snapshot.decode(data, status: status, version: version)
+                guard snapshot.threads.map(\.id) == list.chats.map(\.id) else { throw ServiceIssue.wrongService }
+                receive(snapshot, list: list)
+            } catch {
+                guard revision == selectionRevision else { return }
+                let failure: ServiceIssue
+                switch error {
+                case let service as ServiceIssue: failure = service
+                case WatchError.newer: failure = .newerList
+                case is URLError: failure = .disconnected
+                default: failure = .watchList
+                }
+                if issue != failure {
+                    issue = failure
+                    updateMenu()
+                }
+            }
+        }
     }
 
-    func receive(_ snapshot: Snapshot) {
+    func receive(_ snapshot: Snapshot, list: WatchList) {
+        lastSuccess = Date()
         if online && sessions == snapshot.threads { return }
-        if !online { online = true }
+        if !online { issue = nil }
         if sessions != snapshot.threads { sessions = snapshot.threads }
+        if !unread.ids.isEmpty { unread.remove(unread.ids.subtracting(list.ids)) }
         testIfRequested()
-        for session in snapshot.threads where session.state != "unknown" {
-            // Record the badge even when macOS alerts are disabled.
-            guard unread.observe(id: session.id, lastTurnID: session.last?.id) else { continue }
-            if permitted { send(session) }
-            else { queued[session.id] = session }
-        }
+        let events = unread.ingest(snapshot.threads, firstEligible: list.firstEligible)
         updateMenu()
+        // Ask only for fresh results. Never replay a backlog when permission changes.
+        guard !events.isEmpty else { return }
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+            DispatchQueue.main.async {
+                for event in events where self.unread.ids.contains(event.id) {
+                    guard let current = self.sessions.first(where: { $0.id == event.id }),
+                          current.last?.id == event.last?.id else { continue }
+                    self.send(current)
+                }
+            }
+        }
     }
 
     func updateMenu() {
@@ -290,7 +324,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
             DispatchQueue.main.async { [weak self] in self?.panel.resizeToFit() }
         }
         guard let button = statusItem.button else { return }
-        let status = online ? "\(running) running" : "Reconnecting"
+        let status = issue?.message ?? "\(running) running"
         button.title = online ? " \(running)/\(sessions.count)" : " –"
         mark.update(button, unread: !unread.ids.isEmpty)
         button.toolTip = "\(status) · \(unread.ids.count) unread"
@@ -323,7 +357,6 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
 
     func markRead(_ id: String) {
         unread.markRead(id)
-        queued.removeValue(forKey: id)
         center.removeDeliveredNotifications(withIdentifiers: ["turn." + id, "test." + id])
         updateMenu()
     }
@@ -354,12 +387,17 @@ struct Panel: View {
     private var accent: Color { theme.accent }
     @State private var hovering: String?
 
+    private var listLimit: CGFloat {
+        let hasDiagnostic = (model.issue != nil && model.issue != .starting) || model.catalogWarning != nil
+        return hasDiagnostic ? max(80, maxListHeight - 100) : maxListHeight
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Temple Threads").font(theme.ui(17, .semibold))
                 Spacer()
-                Text(model.online ? "\(model.running) running" : "Reconnecting…")
+                Text(model.online ? "\(model.running) running" : model.issue == .starting ? "Connecting…" : "Reconnecting…")
                     .foregroundStyle(accent).fontWeight(.medium)
             }.lineLimit(1).minimumScaleFactor(0.7)
             HStack {
@@ -372,10 +410,16 @@ struct Panel: View {
                         .font(theme.ui(12, .medium)).foregroundStyle(theme.muted)
                 }.help("Appearance (⌘,)")
             }.lineLimit(1).minimumScaleFactor(0.7)
+            if let reason = model.issue, reason != .starting {
+                diagnostic(reason.message, canRestore: reason == .watchList)
+            } else if let warning = model.catalogWarning {
+                diagnostic(warning)
+            }
             if model.sessions.isEmpty && model.online {
-                Text("No side chats selected").font(theme.ui(11.5))
-            } else if CGFloat(listHeight) > maxListHeight {
-                ScrollView { sessionGroups }.frame(height: maxListHeight)
+                Text(model.autoCount == 0 ? "No side chats selected" : "Watching for new side chats…")
+                    .font(theme.ui(11.5)).foregroundStyle(theme.muted)
+            } else if CGFloat(listHeight) > listLimit {
+                ScrollView { sessionGroups }.frame(height: listLimit)
             } else {
                 sessionGroups
             }
@@ -403,6 +447,25 @@ struct Panel: View {
         .font(theme.ui(13)).foregroundStyle(ink).background(theme.background)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ink.opacity(0.17)))
+    }
+
+    private func diagnostic(_ message: String, canRestore: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if !model.online, let last = model.lastSuccess {
+                    Text("Last checked \(last.formatted(date: .omitted, time: .standard))")
+                        .foregroundStyle(theme.muted)
+                }
+                Spacer(minLength: 3)
+                if canRestore && FileManager.default.fileExists(atPath: WatchList.backup().path) {
+                    Button("Restore…") { model.restoreWatchList() }
+                }
+                Button("Retry") { model.refresh() }
+            }.foregroundStyle(theme.accent)
+        }
+        .padding(10).font(theme.ui(12)).background(ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var listHeight: Int {
@@ -456,8 +519,8 @@ struct Panel: View {
                         }
                         RunningIndicator(color: theme.accent).frame(width: 13, height: 13).accessibilityLabel("Running")
                     } else {
-                        Text(!model.online || session.state == "unknown" ? "Unknown" :
-                                unread ? session.last?.label ?? "Idle" : "Idle")
+                        Text(!model.online ? "Unknown" : session.empty == true ? "No turns yet" :
+                                session.state == "unknown" ? "Unknown" : unread ? session.last?.label ?? "Idle" : "Idle")
                             .font(theme.ui(11.5)).foregroundStyle(unread ? accent : ink.opacity(0.73))
                     }
                 }

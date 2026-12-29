@@ -11,15 +11,26 @@ final class UnreadState {
         ids = Set(defaults.stringArray(forKey: "unread") ?? [])
     }
 
-    /// The first poll establishes a baseline, even when no turn has finished yet.
+    /// Return only this poll's new results. The caller may discard alerts without losing unread dots.
+    func ingest(_ sessions: [Session], firstEligible: [String: TimeInterval]) -> [Session] {
+        sessions.filter { session in
+            guard session.state != "unknown" || session.empty == true else { return false }
+            let end = session.last?.completed ?? session.last?.started
+            let since = firstEligible[session.id]
+            let arrivedSinceActivation = end.map { $0 >= (since ?? .infinity) } ?? false
+            return observe(id: session.id, lastTurnID: session.last?.id, includeFirst: arrivedSinceActivation)
+        }
+    }
+
+    /// A confirmed empty history sets a baseline before the first short turn.
     /// A missing result on a later poll must never erase a known turn.
-    func observe(id: String, lastTurnID: String?) -> Bool {
+    func observe(id: String, lastTurnID: String?, includeFirst: Bool = false) -> Bool {
         let key = "last." + id
         let previous = defaults.string(forKey: key)
         let current = lastTurnID ?? ""
         guard previous != current, previous == nil || !current.isEmpty else { return false }
         defaults.set(current, forKey: key)
-        guard previous != nil else { return false }
+        guard previous != nil || (includeFirst && !current.isEmpty) else { return false }
         if !ids.contains(id) {
             ids.insert(id)
             save()

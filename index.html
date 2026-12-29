@@ -42,7 +42,9 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; border-
   background: var(--face);
 }
 .hero h1 { font-size: clamp(2.07rem, 5vw, 3.8rem); line-height: 1.08; letter-spacing: -.045em; overflow-wrap: anywhere; }
-#check { margin-top: 15px; color: var(--quiet); font-size: .93rem; }
+#check, #diagnosis { margin-top: 15px; color: var(--quiet); font-size: .93rem; line-height: 1.5; }
+#diagnosis { color: var(--ink); font-weight: 600; }
+#diagnosis:not([hidden]) + #check { margin-top: 4px; }
 #check time { font-family: var(--code-font); font-size: var(--code-size); font-variant-numeric: tabular-nums; }
 .summary { display: flex; gap: 20px; align-items: center; }
 .counter strong { font: 500 min(10vw, calc(5.4 * var(--code-size)))/.95 var(--code-font); color: var(--accent); }
@@ -191,6 +193,7 @@ syncAppearance(JSON.parse(document.documentElement.dataset.appearance || 'null')
   <header class="hero">
     <div>
       <h1>Codex Session Dashboard</h1>
+      <p id="diagnosis" role="status" hidden></p>
       <p id="check">Loading sessions…</p>
     </div>
     <div class="summary">
@@ -219,11 +222,19 @@ const groups = new Map();
 const container = document.querySelector('.groups');
 let layout = '';
 const check = document.getElementById('check');
+const diagnosis = document.getElementById('diagnosis');
 const clock = document.createElement('time');
 const count = document.getElementById('running-count');
 const meter = document.getElementById('meter');
 const rows = new Map();
-const labels = {running: 'Running', idle: 'Idle', unknown: 'Unknown'};
+const labels = {running: 'Running', idle: 'Idle', empty: 'No turns yet', unknown: 'Unknown'};
+const diagnostics = {
+  watch_list: 'Cannot read the watch list. Open the Temple Threads menu to check for a backup.',
+  history_missing: 'No local history found. Start a conversation in Codex on this Mac.',
+  history_busy: 'Codex is busy updating local history.',
+  history_schema: 'The Codex history format has changed. Check for a Temple Threads update.',
+  history_unavailable: 'Cannot read Codex history. Check local file access.'
+};
 
 function syncLayout(threads) {
   const signature = JSON.stringify(threads.map(t => [t.id, t.title, t.parent, t.group]));
@@ -279,14 +290,15 @@ function show(group, thread) {
     entry.row.append(link, entry.badge);
     group.list.append(entry.row);
   }
-  setState(entry, thread.state);
+  setState(entry, thread.empty ? 'empty' : thread.state);
 }
 
 async function refresh() {
   try {
     const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(5000)});
-    if (!response.ok) throw new Error('status');
     const data = await response.json();
+    if (data.service !== 'temple-threads') throw new Error('service');
+    if (!response.ok) throw new Error(data.error);
     syncAppearance(data.appearance);
     syncLayout(data.threads);
     const byId = new Map(data.threads.map(thread => [thread.id, thread]));
@@ -299,21 +311,31 @@ async function refresh() {
         if (thread) show(group, thread);
         else setState(rows.get(id), 'unknown');
         if (thread?.state === 'running') groupRunning++;
-        if (thread && thread.state !== 'unknown') hasKnownState = true;
+        if (thread && (thread.empty || thread.state !== 'unknown')) hasKnownState = true;
       }
       running += groupRunning;
       group.info.textContent = groupRunning ? group.label + ' · ' + groupRunning + ' running' : group.label;
     }
     const displayCount = hasKnownState || !rows.size ? String(running) : '–';
     if (count.textContent !== displayCount) count.textContent = displayCount;
-    if (!clock.isConnected) check.replaceChildren('Last checked ', clock);
+    if (!diagnosis.hidden || !clock.isConnected) check.replaceChildren('Last checked ', clock);
+    diagnosis.hidden = true;
     clock.dateTime = data.checked;
     clock.textContent = new Date(data.checked).toLocaleTimeString('en-US', {hour12: false});
-  } catch {
+  } catch (error) {
     rows.forEach(entry => setState(entry, 'unknown'));
     groups.forEach(group => { group.info.textContent = group.label; });
     if (count.textContent !== '–') count.textContent = '–';
-    check.textContent = 'Status unavailable. Retrying…';
+    const message = Object.hasOwn(diagnostics, error.message)
+      ? diagnostics[error.message] : 'Cannot reach the Temple Threads service.';
+    if (diagnosis.textContent !== message) diagnosis.textContent = message;
+    diagnosis.hidden = false;
+    if (clock.dateTime) {
+      clock.textContent = new Date(clock.dateTime).toLocaleString('en-US', {hour12: false});
+      check.replaceChildren('Last successful check ', clock, '. Retrying…');
+    } else {
+      check.textContent = 'Waiting for the first successful check. Retrying…';
+    }
   } finally {
     setTimeout(refresh, 3000);
   }

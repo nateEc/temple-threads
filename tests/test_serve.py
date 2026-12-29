@@ -3,6 +3,7 @@
 from html.parser import HTMLParser
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -18,7 +19,7 @@ class DashboardTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
-        history = root / "history.sqlite"
+        history = self.history = root / "history.sqlite"
         paths = patch.multiple(serve, TRACKED=root / "tracked.json",
                                HISTORY=history.as_uri() + "?mode=ro")
         paths.start()
@@ -46,18 +47,31 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(serve.snapshot()["threads"], [])
 
     def test_invalid_watch_lists_are_rejected(self):
-        for bad in ({}, [None], [{}], [dict(self.chat, title=None)],
+        for bad in ({}, dict(version=3, chats=[], rules={}), dict(version=2, chats=[], rules=None),
+                    dict(version=2, chats={}), [None], [{}], [dict(self.chat, title=None)],
                     [dict(self.chat, id="invalid")], [dict(self.chat, parent="invalid")]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 serve.TRACKED.write_text(json.dumps(bad))
                 list(serve.tracked_sessions())
 
-    def test_no_history_and_unrecognized_status_are_unknown(self):
+    def test_versioned_watch_list_shares_only_the_resolved_chats(self):
+        watch_list = dict(version=2, chats=[dict(self.chat, addedAt=7)],
+                          rules={self.chat["parent"]: {"mode": "private-rule"}})
+        serve.TRACKED.write_text(json.dumps(watch_list))
+        data = json.loads(self.request().wfile.getvalue())
+        self.assertEqual(data["threads"], [dict(self.chat, state="unknown", empty=True,
+                                                started=None, last=None)])
+        self.assertNotIn("rules", data)
+        self.assertNotIn("private-rule", json.dumps(data))
+
+    def test_empty_history_is_distinct_from_an_unrecognized_status(self):
         self.assertEqual(serve.snapshot()["threads"], [
-            dict(self.chat, state="unknown", started=None, last=None)
+            dict(self.chat, state="unknown", empty=True, started=None, last=None)
         ])
         self.turn(1, "unrecognized")
-        self.assertEqual(serve.snapshot()["threads"][0]["state"], "unknown")
+        row = serve.snapshot()["threads"][0]
+        self.assertEqual(row["state"], "unknown")
+        self.assertNotIn("empty", row)
 
     def test_terminal_states_are_idle_and_keep_the_outcome(self):
         for ordinal, status in enumerate(("completed", "interrupted", "failed")):
@@ -65,17 +79,22 @@ class DashboardTests(unittest.TestCase):
                 self.turn(ordinal, status, 450)
                 row = serve.snapshot()["threads"][0]
                 self.assertEqual(row["state"], "idle")
-                self.assertEqual(row["last"], dict(id=f"turn-{ordinal}", status=status, duration=450))
+                self.assertEqual(row["last"], dict(id=f"turn-{ordinal}", status=status, duration=450,
+                                                    started=100 + ordinal, completed=None))
 
     def test_short_completion_survives_a_new_turn_between_polls(self):
         self.turn(1, "completed", 900)
         self.assertEqual(serve.snapshot()["threads"][0]["last"]["id"], "turn-1")
         self.turn(2, "completed", 70)
         self.turn(3, "inProgress")
+        self.db.execute("ALTER TABLE thread_turns ADD COLUMN completed_at INTEGER")
+        self.db.execute("UPDATE thread_turns SET completed_at=103 WHERE rollout_ordinal=2")
+        self.db.commit()
         row = serve.snapshot()["threads"][0]
         self.assertEqual(row["state"], "running")
         self.assertEqual(row["started"], 103)
-        self.assertEqual(row["last"], dict(id="turn-2", status="completed", duration=70))
+        self.assertEqual(row["last"], dict(id="turn-2", status="completed", duration=70,
+                                           started=102, completed=103))
 
     def request(self, host="127.0.0.1:8764", path="/status"):
         handler = Mock(headers={"Host": host}, path=path, wfile=BytesIO())
@@ -90,11 +109,50 @@ class DashboardTests(unittest.TestCase):
         response = self.request()
         response.send_response.assert_called_once_with(200)
         response.send_header.assert_any_call("Cache-Control", "no-store")
-        self.assertEqual(json.loads(response.wfile.getvalue())["threads"][0]["id"], self.chat["id"])
+        data = json.loads(response.wfile.getvalue())
+        self.assertEqual(data["threads"][0]["id"], self.chat["id"])
+        self.assertEqual((data["service"], data["version"]), ("temple-threads", "1.3"))
 
-    def test_broken_watch_list_returns_service_unavailable(self):
+    def test_health_identifies_the_running_server_without_data_files(self):
+        serve.TRACKED.unlink()
+        self.history.unlink()
+        self.request(host="other", path="/health").send_error.assert_called_once_with(403)
+        response = self.request(path="/health")
+        response.send_response.assert_called_once_with(200)
+        self.assertEqual(json.loads(response.wfile.getvalue()),
+                         dict(service="temple-threads", version="1.3", pid=os.getpid()))
+
+    def assert_status_error(self, code):
+        response = self.request()
+        response.send_response.assert_called_once_with(503)
+        response.send_header.assert_any_call("Cache-Control", "no-store")
+        self.assertEqual(json.loads(response.wfile.getvalue()),
+                         dict(service="temple-threads", version="1.3", error=code))
+
+    def test_broken_watch_list_returns_a_specific_error(self):
         serve.TRACKED.write_text("{")
-        self.request().send_error.assert_called_once_with(503)
+        self.assert_status_error("watch_list")
+        serve.TRACKED.unlink()
+        self.assert_status_error("watch_list")
+
+    def test_missing_history_matters_only_if_watching_chats(self):
+        self.history.unlink()
+        self.assert_status_error("history_missing")
+        self.assertFalse(self.history.exists())
+        serve.TRACKED.write_text("[]")
+        self.assertEqual(json.loads(self.request().wfile.getvalue())["threads"], [])
+
+    def test_history_schema_and_busy_are_distinct_and_recover(self):
+        self.db.execute("BEGIN EXCLUSIVE")
+        self.assert_status_error("history_busy")
+        self.db.rollback()
+        self.request().send_response.assert_called_once_with(200)
+        self.db.execute("DROP TABLE thread_turns")
+        self.assert_status_error("history_schema")
+
+    def test_history_failure_does_not_expose_internal_details(self):
+        with patch.object(serve.sqlite3, "connect", side_effect=sqlite3.Error("/private/unknown")):
+            self.assert_status_error("history_unavailable")
 
     def test_initial_page_and_polls_share_only_resolved_appearance_fields(self):
         theme = dict(dark=False, surface="#FFFFFF", ink="#1f2328", accent="#0969da",

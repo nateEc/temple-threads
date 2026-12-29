@@ -27,6 +27,7 @@ stage=$(mktemp -d "$HOME/Applications/.temple-install.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 ditto "build/Temple Threads.app" "$stage/new.app"
 codesign --verify --strict "$stage/new.app"
+version=$(plutil -extract CFBundleShortVersionString raw "$stage/new.app/Contents/Info.plist")
 
 /usr/bin/python3 -I -B - "$stage" "$app" "$ui" "$dashboard" <<'PY'
 from pathlib import Path
@@ -49,7 +50,67 @@ if [[ ! -e "$support/tracked.json" ]]; then
     (set -C; printf '[]\n' > "$support/tracked.json")
 fi
 
-# Keep the old app and both agents until launchd accepts the new pair.
+# launchctl bootstrap can succeed even if the job exits immediately. Verify
+# the dashboard before launching the menu, then check both together.
+wait_for_jobs() {
+    /usr/bin/python3 -I -B - "$domain" "$dashboard" "$ui" "$version" "$1" <<'PY_READY'
+from http.client import HTTPConnection, HTTPException
+import json
+import re
+import signal
+import subprocess
+import sys
+import time
+
+domain, dashboard, ui, version, current = sys.argv[1:]
+
+def running_pid(label):
+    try:
+        result = subprocess.run(["launchctl", "print", domain + "/" + label],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, timeout=1)
+    except subprocess.TimeoutExpired:
+        return None
+    if result.returncode or not re.search(r"^\s*state = running$", result.stdout, re.M):
+        return None
+    match = re.search(r"^\s*pid = (\d+)$", result.stdout, re.M)
+    return int(match[1]) if match else None
+
+# A socket timeout only bounds inactivity. Also cap a slow partial reply.
+signal.signal(signal.SIGALRM, lambda *_: sys.exit("Timed out checking the local service on port 8764."))
+signal.alarm(15)
+deadline = time.monotonic() + 12
+previous = None
+while True:
+    issue = "Port 8764 is in use by another service or version. Free it and retry."
+    client = HTTPConnection("127.0.0.1", 8764, timeout=0.5)
+    try:
+        client.request("GET", "/health")
+        response = client.getresponse()
+        info = json.loads(response.read(4096))
+        if (response.status == 200 and isinstance(info, dict)
+                and info.get("service") == "temple-threads" and info.get("version") == version
+                and type(info.get("pid")) is int and info["pid"] == running_pid(dashboard)):
+            if current == dashboard:
+                break
+            menu_pid = running_pid(ui)
+            if menu_pid and previous == (info["pid"], menu_pid):
+                break
+            previous = (info["pid"], menu_pid)
+            issue = "The menu bar app did not stay running. Retry from your macOS login session."
+    except ConnectionRefusedError:
+        issue = "The dashboard did not start on port 8764. Check the dashboard login agent."
+    except (OSError, HTTPException, ValueError, RecursionError):
+        pass
+    finally:
+        client.close()
+    if time.monotonic() >= deadline:
+        sys.exit(issue)
+    time.sleep(0.25)
+PY_READY
+}
+
+# Keep the old app and both agents until the new pair is ready.
 rollback() {
     trap - EXIT
     echo "Installation failed. Restoring the previous installation from $stage." >&2
@@ -63,6 +124,9 @@ rollback() {
     fi
     if [[ -d "$stage/previous.app" ]]; then
         mv "$stage/previous.app" "$app"
+    fi
+    if [[ -f "$stage/tracked.backup" ]]; then
+        mv -f "$stage/tracked.backup" "$support/tracked.json"
     fi
     for label in "$dashboard" "$ui"; do
         if [[ -f "$stage/$label.backup" ]]; then
@@ -92,8 +156,14 @@ if [[ -d "$app" ]]; then
 fi
 mv "$stage/new.app" "$app"
 for label in "$dashboard" "$ui"; do
+    if [[ "$label" == "$ui" ]]; then
+        # The new UI may migrate the list before it finishes launching.
+        cp -p "$support/tracked.json" "$stage/tracked.tmp"
+        mv "$stage/tracked.tmp" "$stage/tracked.backup"
+    fi
     mv -f "$stage/$label.plist" "$agents/$label.plist"
     launchctl bootstrap "$domain" "$agents/$label.plist"
+    wait_for_jobs "$label"
 done
 trap 'rm -rf "$stage"' EXIT
 
