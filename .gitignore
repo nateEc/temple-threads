@@ -1,0 +1,17 @@
+# Local builds and test caches
+/build/
+.build/
+*.app/
+*.dSYM/
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Machine-specific config and session data
+.env
+.env.*
+.codex/
+tracked.json
+*.log
+*.jsonl*
+*.sqlite*
