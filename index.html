@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-appearance="">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,14 +7,21 @@
 <style>
 :root {
   color-scheme: dark;
-  font-family: "Avenir Next", "PingFang SC", system-ui, sans-serif;
+  --ui-font: "Avenir Next", "PingFang SC", system-ui, sans-serif;
+  --code-font: "Menlo", ui-monospace, monospace;
+  --code-size: 12px;
+  font-size: 14px;
+  font-family: var(--ui-font);
   --paper: #063121;
   --face: #0c3929;
   --ink: #c7e6da;
   --quiet: #a5c6b9;
   --edge: #2b5546;
-  --forest: #e4f222;
-  --lime: #e4f222;
+  --group: #103d2d;
+  --idle: #204a3b;
+  --active: #354b1e;
+  --accent: #e4f222;
+  --marker: #628074;
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; color: var(--ink); background: var(--paper); }
@@ -22,11 +29,11 @@ main { width: min(1120px, calc(100% - 48px)); margin: clamp(26px, 6vh, 72px) aut
 h1, h2, p { margin: 0; }
 a { color: inherit; text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 4px; }
-a:focus-visible { outline: 2px solid #36816e; outline-offset: 5px; border-radius: 2px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; border-radius: 2px; }
 .hero {
   position: relative;
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: 20px 36px;
   padding: clamp(23px, 5vw, 49px);
@@ -34,16 +41,17 @@ a:focus-visible { outline: 2px solid #36816e; outline-offset: 5px; border-radius
   border-radius: 22px;
   background: var(--face);
 }
-.hero h1 { font-size: clamp(29px, 5vw, 53px); line-height: 1.08; letter-spacing: -.055em; }
-#check { margin-top: 15px; color: var(--quiet); font-size: 13px; }
+.hero h1 { font-size: clamp(2.07rem, 5vw, 3.8rem); line-height: 1.08; letter-spacing: -.045em; overflow-wrap: anywhere; }
+#check { margin-top: 15px; color: var(--quiet); font-size: .93rem; }
+#check time { font-family: var(--code-font); font-size: var(--code-size); font-variant-numeric: tabular-nums; }
 .summary { display: flex; gap: 20px; align-items: center; }
-.counter strong { font: 500 clamp(34px, 6vw, 65px)/.95 "Menlo", monospace; color: var(--forest); }
-.counter small { color: var(--quiet); font-size: 12px; white-space: nowrap; }
+.counter strong { font: 500 min(10vw, calc(5.4 * var(--code-size)))/.95 var(--code-font); color: var(--accent); }
+.counter small { color: var(--quiet); font-size: .86rem; white-space: nowrap; }
 .meter { display: grid; grid-template-columns: repeat(2, 24px); max-height: 94px; overflow: hidden; gap: 4px; }
 .meter[hidden] { display: none; }
-.meter span { height: 10px; border-radius: 2px; border: 1px solid #6e8a80; }
-.meter span[data-state="idle"] { background: #628074; border-color: transparent; }
-.meter span[data-state="running"] { background: var(--lime); border-color: transparent; }
+.meter span { height: 10px; border-radius: 2px; border: 1px solid var(--marker); }
+.meter span[data-state="idle"] { background: var(--marker); border-color: transparent; }
+.meter span[data-state="running"] { background: var(--accent); border-color: transparent; }
 .groups { display: grid; gap: 12px; margin-top: 16px; }
 .group {
   display: grid;
@@ -53,10 +61,10 @@ a:focus-visible { outline: 2px solid #36816e; outline-offset: 5px; border-radius
   background: var(--face);
   overflow: clip;
 }
-.group-header { padding: 26px 25px; background: #103d2d; border-right: 1px solid var(--edge); }
-.group-header p { color: var(--quiet); font-size: 12px; }
-.group h2 { margin: 7px 0 12px; font-size: clamp(16px, 2.3vw, 21px); line-height: 1.35; letter-spacing: -.02em; overflow-wrap: anywhere; }
-.group-header a::after { content: " ↗"; color: var(--quiet); font-size: 13px; }
+.group-header { padding: 26px 25px; background: var(--group); border-right: 1px solid var(--edge); }
+.group-header p { color: var(--quiet); font-size: .86rem; }
+.group h2 { margin: 7px 0 12px; font-size: clamp(1.14rem, 2.3vw, 1.5rem); line-height: 1.35; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.group-header a::after { content: " ↗"; color: var(--quiet); font-size: .93rem; }
 .threads { list-style: none; padding: 5px 20px; margin: 0; }
 .thread {
   display: grid;
@@ -67,31 +75,31 @@ a:focus-visible { outline: 2px solid #36816e; outline-offset: 5px; border-radius
   border-bottom: 1px solid var(--edge);
 }
 .thread:last-child { border-bottom: 0; }
-.thread a { display: block; padding: 13px 2px; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
-.thread a::after { content: " ↗"; color: var(--quiet); font-size: 11px; }
+.thread a { display: block; padding: 13px 2px; font-size: 1.07rem; font-weight: 650; overflow-wrap: anywhere; }
+.thread a::after { content: " ↗"; color: var(--quiet); font-size: .79rem; }
 .badge {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   padding: 5px 10px;
   border-radius: 20px;
-  background: #204a3b;
+  background: var(--idle);
   color: var(--ink);
   white-space: nowrap;
-  font-size: 12px;
+  font-size: .86rem;
 }
 .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-[data-state="running"] .badge { background: #354b1e; color: var(--lime); }
+[data-state="running"] .badge { background: var(--active); color: var(--accent); }
 [data-state="running"] .badge::before {
   width: 12px;
   height: 12px;
-  border: 1.5px solid #718047;
-  border-top-color: var(--lime);
+  border: 1.5px solid color-mix(in srgb, currentColor 38%, transparent);
+  border-top-color: currentColor;
   background: transparent;
   animation: spin .85s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-footer { margin: 14px 3px 0; color: var(--quiet); font-size: 12px; line-height: 1.65; }
+footer { margin: 14px 3px 0; color: var(--quiet); font-size: .86rem; line-height: 1.65; }
 @media (max-width: 640px) {
   main { width: calc(100% - 26px); }
   .hero { gap: 18px; padding: 22px; }
@@ -104,10 +112,79 @@ footer { margin: 14px 3px 0; color: var(--quiet); font-size: 12px; line-height: 
   .group h2 { margin: 4px 0; }
   .threads { padding: 0 14px; }
 }
+@media (max-width: 480px) {
+  .hero { grid-template-columns: minmax(0, 1fr); }
+  .counter small { display: inline; }
+}
 @media (prefers-reduced-motion: reduce) {
   [data-state="running"] .badge::before { animation: none; }
 }
 </style>
+<script>
+// The resolved theme comes from the menu bar app. Some preset accents were
+// designed for decoration, so test them against the actual badge fill.
+function luminance(rgb) {
+  const [r, g, b] = rgb.map(channel => {
+    const v = channel / 255;
+    return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+  });
+  return .2126 * r + .7152 * g + .0722 * b;
+}
+
+function mix(from, to, fraction) {
+  return from.map((v, i) => Math.round(v + (to[i] - v) * fraction));
+}
+
+function readable(color, ...surfaces) {
+  const bases = surfaces.map(rgb => luminance(rgb) + .05);
+  const black = Math.min(...bases) / .05;
+  const white = 1.05 / Math.max(...bases);
+  const limit = black > white ? [0, 0, 0] : [255, 255, 255];
+  for (let step = 0; step < 20; step++) {
+    const candidate = mix(color, limit, step / 20);
+    const value = luminance(candidate) + .05;
+    if (bases.every(base => Math.max(value / base, base / value) >= 4.5)) return candidate;
+  }
+  return limit;
+}
+
+let appliedAppearance;
+function syncAppearance(theme) {
+  const key = JSON.stringify(theme ?? null);
+  if (key === appliedAppearance) return;
+  appliedAppearance = key;
+  const root = document.documentElement;
+  root.removeAttribute('style');
+  if (!theme) return;
+  const style = root.style;
+  style.colorScheme = theme.dark ? 'dark' : 'light';
+  style.fontSize = theme.uiSize + 'px';
+  style.setProperty('--code-size', theme.codeSize + 'px');
+  const fontStack = (name, fallback) => name ? JSON.stringify(name) + ', ' + fallback : fallback;
+  style.setProperty('--ui-font', fontStack(theme.uiFont, 'system-ui, sans-serif'));
+  style.setProperty('--code-font', fontStack(theme.codeFont, 'ui-monospace, monospace'));
+
+  const rgb = hex => hex.slice(1).match(/../g).map(pair => parseInt(pair, 16));
+  const paper = rgb(theme.surface);
+  const ink = rgb(theme.ink);
+  const accent = rgb(theme.accent);
+  const face = mix(paper, ink, .04);
+  const group = mix(paper, ink, .065);
+  const idle = mix(paper, ink, .14);
+  const active = mix(paper, accent, .16);
+  const colors = {
+    paper, face, group, idle, active,
+    ink: readable(ink, paper, face, group, idle),
+    quiet: readable(mix(paper, ink, .82), paper, face, group),
+    accent: readable(accent, face, active),
+    edge: mix(paper, ink, .18), marker: mix(paper, ink, .47)
+  };
+  for (const [name, color] of Object.entries(colors)) {
+    style.setProperty('--' + name, 'rgb(' + color.join(',') + ')');
+  }
+}
+syncAppearance(JSON.parse(document.documentElement.dataset.appearance || 'null'));
+</script>
 </head>
 <body>
 <main>
@@ -142,6 +219,7 @@ const groups = new Map();
 const container = document.querySelector('.groups');
 let layout = '';
 const check = document.getElementById('check');
+const clock = document.createElement('time');
 const count = document.getElementById('running-count');
 const meter = document.getElementById('meter');
 const rows = new Map();
@@ -209,6 +287,7 @@ async function refresh() {
     const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(5000)});
     if (!response.ok) throw new Error('status');
     const data = await response.json();
+    syncAppearance(data.appearance);
     syncLayout(data.threads);
     const byId = new Map(data.threads.map(thread => [thread.id, thread]));
     let running = 0;
@@ -227,7 +306,9 @@ async function refresh() {
     }
     const displayCount = hasKnownState || !rows.size ? String(running) : '–';
     if (count.textContent !== displayCount) count.textContent = displayCount;
-    check.textContent = 'Last checked ' + new Date(data.checked).toLocaleTimeString('en-US', {hour12: false});
+    if (!clock.isConnected) check.replaceChildren('Last checked ', clock);
+    clock.dateTime = data.checked;
+    clock.textContent = new Date(data.checked).toLocaleTimeString('en-US', {hour12: false});
   } catch {
     rows.forEach(entry => setState(entry, 'unknown'));
     groups.forEach(group => { group.info.textContent = group.label; });

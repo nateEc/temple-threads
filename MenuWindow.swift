@@ -38,7 +38,9 @@ final class MenuWindow: NSPanel {
         menuHeight = max(screen.safeAreaInsets.top, NSStatusBar.system.thickness, anchor.height)
         let top = min(screen.visibleFrame.maxY, screen.frame.maxY - menuHeight, anchor.minY)
         let available = top - screen.visibleFrame.minY
-        let host = NSHostingView(rootView: Panel(model: model, maxListHeight: min(390, max(90, available - 196))))
+        let host = NSHostingView(rootView: Themed(store: model.appearance) {
+            Panel(model: model, maxListHeight: min(390, max(90, available - 196)))
+        })
         host.sizingOptions = [.intrinsicContentSize]
         contentView = host
         resizeToFit()
@@ -70,6 +72,7 @@ final class MenuWindow: NSPanel {
 
 // A compositor animation keeps the rest of the menu layout out of the frame loop.
 struct RunningIndicator: NSViewRepresentable {
+    let color: Color
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 13, height: 13))
         view.wantsLayer = true
@@ -77,7 +80,7 @@ struct RunningIndicator: NSViewRepresentable {
         ring.frame = view.bounds
         ring.path = CGPath(ellipseIn: view.bounds.insetBy(dx: 1.5, dy: 1.5), transform: nil)
         ring.fillColor = nil
-        ring.strokeColor = NSColor(templeAccent).cgColor
+        ring.strokeColor = NSColor(color).cgColor
         ring.lineWidth = 2
         ring.lineCap = .round
         ring.strokeEnd = 0.72
@@ -93,5 +96,7 @@ struct RunningIndicator: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSView, context: Context) {
+        (view.layer?.sublayers?.first as? CAShapeLayer)?.strokeColor = NSColor(color).cgColor
+    }
 }

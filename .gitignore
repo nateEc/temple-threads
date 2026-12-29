@@ -12,6 +12,7 @@ __pycache__/
 .env.*
 .codex/
 tracked.json
+appearance.json
 *.log
 *.jsonl*
 *.sqlite*

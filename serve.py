@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Serve a read-only view of selected local Codex session logs."""
 from datetime import datetime, timezone
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import sqlite3
 
 from uuid import UUID
@@ -12,6 +14,38 @@ CODEX = Path.home() / ".codex"
 HTML = Path(__file__).with_name("index.html")
 TRACKED = Path.home() / "Library/Application Support/Temple Threads/tracked.json"
 HISTORY = (CODEX / "thread_history_1.sqlite").as_uri() + "?mode=ro"
+
+
+def appearance():
+    """Expose only resolved appearance values, never arbitrary local settings."""
+    try:
+        with TRACKED.with_name("appearance.json").open("rb") as source:
+            data = source.read(4097)
+        if len(data) > 4096:
+            return None
+        values = json.loads(data)
+        if not isinstance(values, dict) or type(values["dark"]) is not bool:
+            return None
+        result = {"dark": values["dark"]}
+        for key in ("surface", "ink", "accent"):
+            value = values[key]
+            if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+                return None
+            result[key] = value
+        for key in ("uiFont", "codeFont"):
+            value = values[key]
+            if (not isinstance(value, str) or len(value) > 128 or not value.isprintable()
+                    or any(c in value for c in '";{}<>\\')):
+                return None
+            result[key] = value
+        for key, minimum, maximum in (("uiSize", 11, 16), ("codeSize", 8, 24)):
+            value = values[key]
+            if type(value) not in (int, float) or not minimum <= value <= maximum:
+                return None
+            result[key] = value
+        return result
+    except (OSError, ValueError, KeyError, RecursionError):
+        return None
 
 
 def tracked_sessions():
@@ -63,7 +97,8 @@ def snapshot():
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         threads = [session(db, entry) for entry in tracked_sessions()]
-    return {"checked": datetime.now(timezone.utc).isoformat(), "threads": threads}
+    return {"checked": datetime.now(timezone.utc).isoformat(), "threads": threads,
+            "appearance": appearance()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -72,7 +107,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         if self.path == "/":
-            data, mime = HTML.read_bytes(), "text/html"
+            # Apply the same palette on the first paint and subsequent status polls.
+            initial = escape(json.dumps(appearance())).encode()
+            data = HTML.read_bytes().replace(b'data-appearance=""', b'data-appearance="' + initial + b'"', 1)
+            mime = "text/html"
         elif self.path == "/status":
             try:
                 data = json.dumps(snapshot(), ensure_ascii=False).encode()

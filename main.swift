@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UserNotifications
+import Combine
 
 struct Turn: Decodable, Equatable {
     let id: String
@@ -27,9 +28,6 @@ struct Snapshot: Decodable {
     let threads: [Session]
 }
 
-let templeBackground = Color(red: 6/255, green: 49/255, blue: 33/255)
-let templeInk = Color(red: 199/255, green: 230/255, blue: 218/255)
-let templeAccent = Color(red: 228/255, green: 242/255, blue: 34/255)
 let dashboard = URL(string: "http://127.0.0.1:8764/")!
 let center = UNUserNotificationCenter.current()
 let defaults = UserDefaults.standard
@@ -70,7 +68,10 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     var permitted: Bool { permission == .authorized || permission == .provisional }
     private var statusItem: NSStatusItem!
     private let panel = MenuWindow()
+    let appearance = AppearanceStore()
     private var picker: NSWindow?
+    private var settings: NSWindow?
+    private var themeObserver: AnyCancellable?
     private var selectionRevision = 0
     private var fetching = false
     private var queued: [String: Session] = [:]
@@ -78,6 +79,14 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
 
     func applicationDidFinishLaunching(_ note: Notification) {
         center.delegate = self
+        appearance.refresh(force: true)
+        themeObserver = appearance.$theme.sink { [weak self] theme in
+            guard let self else { return }
+            for window in [self.picker, self.settings].compactMap({ $0 }) {
+                self.style(window, theme)
+            }
+            DispatchQueue.main.async { [weak self] in self?.panel.resizeToFit() }
+        }
         let menu = NSMenu()
         let edit = NSMenu(title: "Edit")
         for (title, selector, key) in [
@@ -97,6 +106,8 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         let fileItem = NSMenuItem()
         menu.addItem(fileItem)
         fileItem.submenu = file
+        let preferences = file.addItem(withTitle: "Appearance…", action: #selector(manageAppearance), keyEquivalent: ",")
+        preferences.target = self
         NSApp.mainMenu = menu
         let action = UNNotificationAction(identifier: "OPEN", title: "Open Thread", options: .foreground)
         center.setNotificationCategories([UNNotificationCategory(identifier: "SESSION", actions: [action],
@@ -155,6 +166,42 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         }
     }
 
+    private func style(_ window: NSWindow, _ theme: ThreadTheme) {
+        window.appearance = theme.appearance
+        window.backgroundColor = NSColor(theme.background)
+    }
+
+    @objc func manageAppearance() {
+        panel.dismiss()
+        appearance.reloadFonts()
+        appearance.refresh(force: true)
+        if let settings, settings.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            settings.makeKeyAndOrderFront(nil)
+            return
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 746, height: 556),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.title = "Appearance — Temple Threads"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.isReleasedWhenClosed = false
+        style(window, appearance.theme)
+        let store = appearance
+        let host = NSHostingView(rootView: Themed(store: store) { [weak window] in
+            AppearanceView(store: store, close: { [weak window] in window?.close() })
+        })
+        // AppKit would otherwise size the window to the full scrollable palette list.
+        host.sizingOptions = []
+        window.contentView = host
+        window.contentMinSize = NSSize(width: 700, height: 535)
+        window.center()
+        settings = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
     func manageChats() {
         panel.dismiss()
         if let picker, picker.isVisible {
@@ -169,12 +216,11 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(templeBackground)
+        style(window, appearance.theme)
         let view = SideChatPicker(onSave: { [weak self] before, after in
             self?.applySelection(before: before, after: after)
         }, close: { [weak window] in window?.close() })
-        window.contentView = NSHostingView(rootView: view)
+        window.contentView = NSHostingView(rootView: Themed(store: appearance) { view })
         window.contentMinSize = NSSize(width: 520, height: 370)
         window.center()
         picker = window
@@ -198,6 +244,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     }
 
     func refresh() {
+        appearance.refresh()
         guard !fetching else { return }
         fetching = true
         let revision = selectionRevision
@@ -302,31 +349,37 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
 struct Panel: View {
     @ObservedObject var model: Monitor
     let maxListHeight: CGFloat
-    let temple = templeBackground
-    let ink = templeInk
-    let accent = templeAccent
+    @Environment(\.threadTheme) private var theme
+    private var ink: Color { theme.ink }
+    private var accent: Color { theme.accent }
     @State private var hovering: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Temple Threads").font(.system(size: 17, weight: .semibold))
+                Text("Temple Threads").font(theme.ui(17, .semibold))
                 Spacer()
                 Text(model.online ? "\(model.running) running" : "Reconnecting…")
                     .foregroundStyle(accent).fontWeight(.medium)
-            }
-            Button { model.manageChats() } label: {
-                Label("Add side chats…", systemImage: "plus.circle").foregroundStyle(accent)
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }
+            }.lineLimit(1).minimumScaleFactor(0.7)
+            HStack {
+                Button { model.manageChats() } label: {
+                    Label("Add side chats…", systemImage: "plus.circle").foregroundStyle(accent)
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                Button { model.manageAppearance() } label: {
+                    Label("Appearance…", systemImage: "paintpalette")
+                        .font(theme.ui(12, .medium)).foregroundStyle(theme.muted)
+                }.help("Appearance (⌘,)")
+            }.lineLimit(1).minimumScaleFactor(0.7)
             if model.sessions.isEmpty && model.online {
-                Text("No side chats selected").font(.caption)
+                Text("No side chats selected").font(theme.ui(11.5))
             } else if CGFloat(listHeight) > maxListHeight {
                 ScrollView { sessionGroups }.frame(height: maxListHeight)
             } else {
                 sessionGroups
             }
-            if let error = model.errorMessage { Text(error).font(.caption).foregroundStyle(.orange) }
+            if let error = model.errorMessage { Text(error).font(theme.ui(11.5)).foregroundStyle(.orange) }
             Divider()
             HStack(spacing: 16) {
                 Button("Dashboard") { model.hideMenu(); NSWorkspace.shared.open(dashboard) }
@@ -344,10 +397,10 @@ struct Panel: View {
                 }
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }
-            }.font(.system(size: 12, weight: .medium))
+            }.font(theme.ui(12, .medium)).lineLimit(1).minimumScaleFactor(0.7)
         }
         .buttonStyle(.plain).padding(16).frame(width: 385).fixedSize(horizontal: false, vertical: true)
-        .foregroundStyle(ink).background(temple).environment(\.colorScheme, .dark)
+        .font(theme.ui(13)).foregroundStyle(ink).background(theme.background)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ink.opacity(0.17)))
     }
@@ -366,7 +419,7 @@ struct Panel: View {
                             Image(systemName: "arrow.triangle.branch")
                             Text(first.group).lineLimit(1)
                             Image(systemName: "arrow.up.right").font(.caption2)
-                        }.font(.system(size: 12, weight: .medium))
+                        }.font(theme.ui(12, .medium))
                     }.foregroundStyle(ink.opacity(0.78)).padding(.bottom, 3)
                     ForEach(grouped[first.parent] ?? []) { session in
                         row(session)
@@ -387,13 +440,14 @@ struct Panel: View {
                 if active {
                     if let started = session.started {
                         Text(Date(timeIntervalSince1970: started), style: .timer)
-                            .monospacedDigit().multilineTextAlignment(.trailing).frame(width: 66)
+                            .font(theme.code(13)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
+                            .multilineTextAlignment(.trailing).frame(width: min(115, CGFloat(theme.values.codeSize) * 6))
                     }
-                    RunningIndicator().frame(width: 13, height: 13).accessibilityLabel("Running")
+                    RunningIndicator(color: theme.accent).frame(width: 13, height: 13).accessibilityLabel("Running")
                 } else {
                     Text(!model.online || session.state == "unknown" ? "Unknown" :
                             unread ? session.last?.label ?? "Idle" : "Idle")
-                        .font(.caption).foregroundStyle(unread ? accent : ink.opacity(0.73))
+                        .font(theme.ui(11.5)).foregroundStyle(unread ? accent : ink.opacity(0.73))
                 }
             }
             .padding(.horizontal, 9).frame(height: 35)

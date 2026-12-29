@@ -1,5 +1,6 @@
 """Exercise the dashboard without a Codex installation or a listening socket."""
 
+from html.parser import HTMLParser
 from io import BytesIO
 import json
 from pathlib import Path
@@ -94,3 +95,36 @@ class DashboardTests(unittest.TestCase):
     def test_broken_watch_list_returns_service_unavailable(self):
         serve.TRACKED.write_text("{")
         self.request().send_error.assert_called_once_with(503)
+
+    def test_initial_page_and_polls_share_only_resolved_appearance_fields(self):
+        theme = dict(dark=False, surface="#FFFFFF", ink="#1f2328", accent="#0969da",
+                     uiFont="A & B 中文", codeFont="JetBrains Mono", uiSize=16, codeSize=24)
+        config = serve.TRACKED.with_name("appearance.json")
+        config.write_text(json.dumps(dict(theme, privateKey="do not publish")))
+        body = self.request(path="/").wfile.getvalue().decode()
+        self.assertNotIn("do not publish", body)
+        parser = HTMLParser()
+        initial = {}
+        parser.handle_starttag = lambda tag, attrs: initial.update(attrs) if tag == "html" else None
+        parser.feed(body)
+        self.assertEqual(json.loads(initial["data-appearance"]), theme)
+        self.assertEqual(json.loads(self.request().wfile.getvalue())["appearance"], theme)
+        theme.update(dark=True, uiFont="", codeFont="", uiSize=11, codeSize=8)
+        config.write_text(json.dumps(theme))
+        self.assertEqual(json.loads(self.request().wfile.getvalue())["appearance"], theme)
+
+    def test_broken_or_missing_appearance_does_not_interrupt_monitoring(self):
+        self.turn(1, "inProgress")
+        theme = dict(dark=True, surface="#063121", ink="#c7e6da", accent="#e4f222",
+                     uiFont="", codeFont="", uiSize=14, codeSize=12)
+        bad = [None, b"{", b"[]", b"\xff", b"[" * 5000]
+        for key, value in (("uiSize", 17), ("codeSize", 7), ("dark", 1), ("accent", "#gg4500"),
+                           ("uiFont", 'Bad"; background:url(example.org)'), ("codeFont", "A\nB")):
+            bad.append(json.dumps(dict(theme, **{key: value})).encode())
+        for data in bad:
+            with self.subTest(data=str(data)[:40]):
+                if data is not None:
+                    serve.TRACKED.with_name("appearance.json").write_bytes(data)
+                payload = json.loads(self.request().wfile.getvalue())
+                self.assertIsNone(payload["appearance"])
+                self.assertEqual(payload["threads"][0]["state"], "running")

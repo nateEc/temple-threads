@@ -121,6 +121,7 @@ struct ChatGroup: Identifiable {
 }
 
 struct SideChatPicker: View {
+    @Environment(\.threadTheme) private var theme
     let onSave: ([SideChat], [SideChat]) -> Void
     let close: () -> Void
     @State private var choices: [Candidate] = []
@@ -199,27 +200,27 @@ struct SideChatPicker: View {
         HStack(spacing: 12) {
             ThreadMark()
             Text("Side chats")
-                .font(PickerStyle.title).foregroundStyle(PickerStyle.strong)
+                .font(theme.title).foregroundStyle(theme.strong)
                 .fixedSize().accessibilityAddTraits(.isHeader)
             Spacer(minLength: 10)
             searchField.frame(maxWidth: 352)
         }
         .padding(.top, 6).padding(.bottom, 12)
-        .padding(.horizontal, PickerStyle.gutter)
+        .padding(.horizontal, theme.gutter)
     }
 
     private var searchField: some View {
         HStack(spacing: 9) {
             Button { typing = true } label: {
-                Image(systemName: "magnifyingglass").font(PickerStyle.symbol)
-                    .foregroundStyle(typing ? templeInk : PickerStyle.muted)
+                Image(systemName: "magnifyingglass").font(theme.symbol)
+                    .foregroundStyle(typing ? theme.ink : theme.muted)
             }
             .keyboardShortcut("f", modifiers: .command)
             .accessibilityLabel("Focus search")
             .help("Search by main thread, side chat, date, link or ID (⌘F)")
             TextField("Search side chats and main threads", text: $search,
-                      prompt: Text("Search by title, link or ID").foregroundColor(PickerStyle.muted))
-                .textFieldStyle(.plain).font(PickerStyle.body).foregroundStyle(PickerStyle.strong)
+                      prompt: Text("Search by title, link or ID").foregroundColor(theme.muted))
+                .textFieldStyle(.plain).font(theme.body).foregroundStyle(theme.strong)
                 .focused($typing).focusEffectDisabled()
                 .onChange(of: search) { _, value in filter(value) }
                 .onSubmit { typing = false }
@@ -227,26 +228,26 @@ struct SideChatPicker: View {
                     if search.isEmpty { close() } else { clearSearch() }
                 }
             if search.isEmpty {
-                Text("⌘F").font(PickerStyle.caption)
+                Text("⌘F").font(theme.caption)
                     .padding(.horizontal, 5).padding(.vertical, 2)
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(PickerStyle.line))
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(theme.line))
                     .fixedSize().accessibilityHidden(true)
             } else {
                 Button { clearSearch() } label: {
-                    Image(systemName: "xmark.circle.fill").font(PickerStyle.symbol)
+                    Image(systemName: "xmark.circle.fill").font(theme.symbol)
                         .frame(width: 24, height: 34).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Clear search").help("Clear search (Esc)")
                 .keyboardShortcut(.cancelAction)
             }
         }
-        .buttonStyle(.plain).foregroundStyle(PickerStyle.muted)
+        .buttonStyle(.plain).foregroundStyle(theme.muted)
         .padding(.leading, 13).padding(.trailing, 10)
         .frame(height: 38)
-        .background(PickerStyle.search, in: RoundedRectangle(cornerRadius: 11))
+        .background(theme.search, in: RoundedRectangle(cornerRadius: 11))
         .overlay {
             RoundedRectangle(cornerRadius: 11)
-                .strokeBorder(typing ? PickerStyle.focus : PickerStyle.line, lineWidth: 1)
+                .strokeBorder(typing ? theme.focus : theme.line, lineWidth: 1)
                 .allowsHitTesting(false)
         }
         .contentShape(Rectangle()).onTapGesture { typing = true }
@@ -263,17 +264,17 @@ struct SideChatPicker: View {
             trackedOnly = selectedOnly
         } label: {
             HStack(spacing: 7) {
-                Text(title).font(PickerStyle.tab)
+                Text(title).font(theme.tab)
                 Text(count, format: .number)
-                    .font(PickerStyle.counter).monospacedDigit()
+                    .font(theme.counter).monospacedDigit()
                     .frame(minWidth: 10).padding(.horizontal, 6).frame(height: 19)
-                    .background((active ? templeAccent : templeInk).opacity(active ? 0.13 : 0.09),
+                    .background((active ? theme.accent : theme.ink).opacity(active ? 0.13 : 0.09),
                                 in: Capsule())
             }
-            .foregroundStyle(active ? templeAccent : PickerStyle.muted)
+            .foregroundStyle(active ? theme.accent : theme.muted)
             .frame(height: 44).contentShape(Rectangle())
             .overlay(alignment: .bottom) {
-                Capsule().fill(templeAccent).frame(height: 2).opacity(active ? 1 : 0)
+                Capsule().fill(theme.accent).frame(height: 2).opacity(active ? 1 : 0)
             }
         }
         .buttonStyle(.plain)
@@ -297,8 +298,8 @@ struct SideChatPicker: View {
                 Text("Last active")
             }.help("Sorted by recent side chat activity")
         }
-        .font(PickerStyle.caption).foregroundStyle(PickerStyle.muted)
-        .padding(.horizontal, PickerStyle.gutter)
+        .font(theme.caption).foregroundStyle(theme.muted)
+        .padding(.horizontal, theme.gutter)
         .background(alignment: .bottom) { PickerRule() }
     }
 
@@ -323,30 +324,31 @@ struct SideChatPicker: View {
                     CheckBox(checked: checked)
                     VStack(alignment: .leading, spacing: 4) {
                         MatchTitle(text: item.chat.title, term: term)
-                            .font(PickerStyle.body)
-                            .foregroundStyle(checked ? PickerStyle.strong : templeInk)
+                            .font(theme.body)
+                            .foregroundStyle(checked ? theme.strong : theme.ink)
                             .lineLimit(1)
                         if showParent {
                             HStack(spacing: 5) {
                                 Image(systemName: "arrow.turn.down.right")
                                 MatchTitle(text: item.chat.group, term: term).lineLimit(1)
-                            }.font(PickerStyle.caption).foregroundStyle(PickerStyle.muted)
+                            }.font(theme.caption).foregroundStyle(theme.muted)
                         }
                     }
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
                         if !item.created.isEmpty {
-                            Text("Created \(item.created)").fixedSize()
+                            Text("Created \(item.created)").lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                         }
-                        Text(item.activity).frame(width: 110, alignment: .trailing)
+                        Text(item.activity).font(theme.code()).lineLimit(1).minimumScaleFactor(0.52)
+                            .frame(width: theme.metaWidth, alignment: .trailing)
                     }
-                    .font(PickerStyle.caption).monospacedDigit().foregroundStyle(PickerStyle.muted)
+                    .font(theme.caption).monospacedDigit().foregroundStyle(theme.muted)
                 }
                 .padding(.horizontal, 12)
                 .frame(height: showParent ? 61 : 44)
                 .background {
                     if checked && !showParent {
-                        RoundedRectangle(cornerRadius: 9).fill(templeAccent.opacity(0.072)).padding(.vertical, 2)
+                        RoundedRectangle(cornerRadius: 9).fill(theme.accent.opacity(0.072)).padding(.vertical, 2)
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -380,26 +382,27 @@ struct SideChatPicker: View {
             HStack(spacing: 0) {
                 DisclosureArrow(expanded: isOpen).frame(width: 12)
                 Image(systemName: isOpen ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
-                    .font(PickerStyle.symbol)
-                    .foregroundStyle(isOpen ? templeAccent : PickerStyle.muted)
+                    .font(theme.symbol)
+                    .foregroundStyle(isOpen ? theme.accent : theme.muted)
                     .frame(width: 20).padding(.leading, 12).padding(.trailing, 11)
                 MatchTitle(text: group.title, term: term)
-                    .font(PickerStyle.thread).foregroundStyle(PickerStyle.strong).lineLimit(1)
+                    .font(theme.thread).foregroundStyle(theme.strong).lineLimit(1)
                 Spacer(minLength: 10)
                 if marked > 0 {
                     HStack(spacing: 4) {
-                        Image(systemName: "checkmark").font(PickerStyle.tick)
+                        Image(systemName: "checkmark").font(theme.tick)
                         Text("\(marked) selected")
                     }
-                    .foregroundStyle(templeAccent)
+                    .foregroundStyle(theme.accent)
                     .padding(.trailing, 16).fixedSize()
                 }
-                Text(quantity).frame(width: 68, alignment: .trailing)
-                Text(activity).frame(width: 110, alignment: .trailing)
+                Text(quantity).lineLimit(1).minimumScaleFactor(0.75).frame(width: 76, alignment: .trailing)
+                Text(activity).font(theme.code()).lineLimit(1).minimumScaleFactor(0.52)
+                    .frame(width: theme.metaWidth, alignment: .trailing)
             }
-            .font(PickerStyle.caption).monospacedDigit().foregroundStyle(PickerStyle.muted)
+            .font(theme.caption).monospacedDigit().foregroundStyle(theme.muted)
             .frame(height: 49).padding(.horizontal, 12)
-            .background(templeInk.opacity(isOpen ? 0.085 : 0), in: RoundedRectangle(cornerRadius: 10))
+            .background(theme.ink.opacity(isOpen ? 0.085 : 0), in: RoundedRectangle(cornerRadius: 10))
             .overlay(alignment: .bottom) {
                 if !isOpen { PickerRule().padding(.leading, 67).padding(.trailing, 12) }
             }
@@ -415,18 +418,18 @@ struct SideChatPicker: View {
         let searching = !term.isEmpty
         return VStack(spacing: 10) {
             Image(systemName: searching ? "magnifyingglass" : "bubble.left.and.bubble.right")
-                .font(PickerStyle.title).foregroundStyle(PickerStyle.muted)
+                .font(theme.title).foregroundStyle(theme.muted)
             Text(searching ? "No matching side chats" : (trackedOnly ? "No side chats selected" : "No side chats yet"))
-                .font(PickerStyle.thread)
+                .font(theme.thread)
             if searching {
                 Button("Clear search", action: clearSearch)
             } else if trackedOnly {
                 Button("Browse all threads") { trackedOnly = false }
             } else {
-                Text("Side chats you create in Codex will appear here.").foregroundStyle(PickerStyle.muted)
+                Text("Side chats you create in Codex will appear here.").foregroundStyle(theme.muted)
             }
         }
-        .buttonStyle(.plain).tint(templeAccent)
+        .buttonStyle(.plain).tint(theme.accent)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -456,7 +459,7 @@ struct SideChatPicker: View {
                         }
                     }
                 }
-                .padding(.horizontal, PickerStyle.gutter - 12).padding(.vertical, 6)
+                .padding(.horizontal, theme.gutter - 12).padding(.vertical, 6)
             }
             .id(trackedOnly)
             .scrollPosition($position)
@@ -477,13 +480,13 @@ struct SideChatPicker: View {
         return HStack(spacing: 10) {
             if ready {
                 Image(systemName: selected.isEmpty ? "bell.slash" : "bell.badge")
-                    .font(PickerStyle.symbol).foregroundStyle(dirty ? templeAccent : templeInk)
+                    .font(theme.symbol).foregroundStyle(dirty ? theme.accent : theme.ink)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(selected.isEmpty ? "No chats selected" : "\(chats) in \(threads)")
-                        .font(PickerStyle.tab)
+                        .font(theme.tab)
                     if dirty {
                         Text(changes.joined(separator: ", "))
-                            .font(PickerStyle.caption).foregroundStyle(PickerStyle.muted)
+                            .font(theme.caption).foregroundStyle(theme.muted)
                     }
                 }.monospacedDigit()
             }
@@ -494,15 +497,15 @@ struct SideChatPicker: View {
             Button(action: save) {
                 HStack(spacing: 10) {
                     Text("Save changes")
-                    Text("⌘S").font(PickerStyle.counter).opacity(0.72).accessibilityHidden(true)
+                    Text("⌘S").font(theme.counter).opacity(0.72).accessibilityHidden(true)
                 }
             }
             .keyboardShortcut("s", modifiers: .command)
             .buttonStyle(PickerActionStyle(primary: true))
             .disabled(!ready || !dirty)
         }
-        .padding(.horizontal, PickerStyle.gutter).frame(height: 70)
-        .background(PickerStyle.dock).overlay(alignment: .top) { PickerRule() }
+        .padding(.horizontal, theme.gutter).frame(height: 70)
+        .background(theme.dock).overlay(alignment: .top) { PickerRule() }
     }
 
     var body: some View {
@@ -517,7 +520,7 @@ struct SideChatPicker: View {
                         Button("Retry") { Task { await load() } }.buttonStyle(PickerActionStyle())
                     }
                 }
-                .foregroundStyle(PickerStyle.warning).padding(.horizontal, PickerStyle.gutter).padding(.vertical, 8)
+                .foregroundStyle(theme.warningColor).padding(.horizontal, theme.gutter).padding(.vertical, 8)
             }
             if ready {
                 chatList
@@ -533,7 +536,7 @@ struct SideChatPicker: View {
                     }
                     Spacer()
                 }
-                .foregroundStyle(PickerStyle.line).padding(.horizontal, PickerStyle.gutter)
+                .foregroundStyle(theme.line).padding(.horizontal, theme.gutter)
                 .accessibilityElement(children: .ignore).accessibilityLabel("Loading side chats")
             } else {
                 Spacer()
@@ -541,38 +544,36 @@ struct SideChatPicker: View {
             footer
         }
         .frame(minWidth: 520, minHeight: 370)
-        .foregroundStyle(templeInk).tint(templeAccent).background(templeBackground)
-        .environment(\.colorScheme, .dark)
+        .foregroundStyle(theme.ink).tint(theme.accent).background(theme.background)
         .task { await load() }
     }
 }
 
-// Hallmark · app redesign · Temple · the branch connects a side chat to its parent.
-// Hierarchy comes from the tree, indentation and type.
-private enum PickerStyle {
-    static let strong = Color(red: 228/255, green: 246/255, blue: 238/255)
-    static let muted = Color(red: 157/255, green: 190/255, blue: 176/255)
-    static let search = templeInk.opacity(0.055)
-    static let line = templeInk.opacity(0.16)
-    static let focus = templeInk.opacity(0.55)
-    static let dock = Color.black.opacity(0.095)
-    static let warning = Color(red: 255/255, green: 189/255, blue: 133/255)
-    static let title = Font.system(size: 25, weight: .semibold)
-    static let tab = Font.system(size: 13, weight: .semibold)
-    static let thread = Font.system(size: 14, weight: .semibold)
-    static let body = Font.system(size: 13.5, weight: .regular)
-    static let caption = Font.system(size: 12, weight: .regular)
-    static let counter = Font.system(size: 11.5, weight: .semibold)
-    static let symbol = Font.system(size: 15, weight: .medium)
-    static let tick = Font.system(size: 10, weight: .bold)
-    static let gutter: CGFloat = 24
+private extension ThreadTheme {
+    var search: Color { ink.opacity(0.055) }
+    var line: Color { ink.opacity(0.16) }
+    var focus: Color { ink.opacity(0.55) }
+    var dock: Color { dark ? Color.black.opacity(0.095) : ink.opacity(0.035) }
+    var warningColor: Color { dark ? Color(red: 1, green: 0.74, blue: 0.52) : Color(red: 0.64, green: 0.24, blue: 0.05) }
+    var title: Font { ui(25, .semibold) }
+    var tab: Font { ui(13, .semibold) }
+    var thread: Font { ui(14, .semibold) }
+    var body: Font { ui(13.5) }
+    var caption: Font { ui(12) }
+    var counter: Font { ui(11.5, .semibold) }
+    var symbol: Font { .system(size: 15, weight: .medium) }
+    var tick: Font { .system(size: 10, weight: .bold) }
+    var gutter: CGFloat { 24 }
+    var metaWidth: CGFloat { min(162, max(110, CGFloat(values.codeSize) * 9.2)) }
 }
 
 private struct PickerRule: View {
-    var body: some View { Rectangle().fill(PickerStyle.line).frame(height: 0.5) }
+    @Environment(\.threadTheme) private var theme
+    var body: some View { Rectangle().fill(theme.line).frame(height: 0.5) }
 }
 
 private struct ThreadMark: View {
+    @Environment(\.threadTheme) private var theme
     var body: some View {
         ZStack(alignment: .topLeading) {
             Path { path in
@@ -582,13 +583,13 @@ private struct ThreadMark: View {
                 path.addLine(to: CGPoint(x: 16, y: 27))
                 path.move(to: CGPoint(x: 5, y: 9))
                 path.addLine(to: CGPoint(x: 14, y: 9))
-            }.stroke(templeInk, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-            Circle().fill(templeBackground).overlay(Circle().stroke(templeInk, lineWidth: 2.1))
+            }.stroke(theme.ink, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+            Circle().fill(theme.background).overlay(Circle().stroke(theme.ink, lineWidth: 2.1))
                 .frame(width: 7, height: 7).offset(x: 1.5, y: 3.5)
             Image(systemName: "bubble.left.fill").resizable().scaledToFit()
-                .foregroundStyle(templeInk).frame(width: 20, height: 18).offset(x: 13, y: 1)
-            Circle().fill(templeAccent).frame(width: 16, height: 16)
-                .overlay(Image(systemName: "checkmark").font(PickerStyle.tick).foregroundStyle(templeBackground))
+                .foregroundStyle(theme.ink).frame(width: 20, height: 18).offset(x: 13, y: 1)
+            Circle().fill(theme.fill).frame(width: 16, height: 16)
+                .overlay(Image(systemName: "checkmark").font(theme.tick).foregroundStyle(theme.onFill))
                 .offset(x: 15, y: 19)
         }
         .frame(width: 34, height: 36).accessibilityHidden(true)
@@ -596,11 +597,12 @@ private struct ThreadMark: View {
 }
 
 private struct MatchTitle: View {
+    @Environment(\.threadTheme) private var theme
     let text: String
     let term: String
     var body: some View {
         if !term.isEmpty, let range = text.range(of: term, options: .caseInsensitive) {
-            let match = Text(String(text[range])).foregroundColor(templeAccent).bold()
+            let match = Text(String(text[range])).foregroundColor(theme.accent).bold()
             Text("\(text[..<range.lowerBound])\(match)\(text[range.upperBound...])")
         } else {
             Text(verbatim: text)
@@ -609,6 +611,7 @@ private struct MatchTitle: View {
 }
 
 private struct BranchLine: View {
+    @Environment(\.threadTheme) private var theme
     let last, checked: Bool
 
     var body: some View {
@@ -619,43 +622,46 @@ private struct BranchLine: View {
             p.addQuadCurve(to: CGPoint(x: 29, y: 22), control: CGPoint(x: 20, y: 22))
             p.addLine(to: CGPoint(x: 32, y: 22))
         }
-        .stroke(templeInk.opacity(0.27), lineWidth: 1.15)
+        .stroke(theme.ink.opacity(0.27), lineWidth: 1.15)
         .overlay(alignment: .trailing) {
-            Capsule().fill(checked ? templeAccent : PickerStyle.muted)
+            Capsule().fill(checked ? theme.accent : theme.muted)
                 .frame(width: 4, height: 4).offset(x: 2)
         }
     }
 }
 
 private struct DisclosureArrow: View {
+    @Environment(\.threadTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let expanded: Bool
 
     var body: some View {
-        Image(systemName: "chevron.right").font(PickerStyle.counter)
-            .foregroundStyle(expanded ? templeInk : PickerStyle.muted)
+        Image(systemName: "chevron.right").font(theme.counter)
+            .foregroundStyle(expanded ? theme.ink : theme.muted)
             .rotationEffect(.degrees(expanded ? 90 : 0))
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: expanded)
     }
 }
 
 private struct CheckBox: View {
+    @Environment(\.threadTheme) private var theme
     let checked: Bool
 
     var body: some View {
         let box = RoundedRectangle(cornerRadius: 4.5)
-        box.fill(templeAccent.opacity(checked ? 1 : 0))
+        box.fill(theme.fill.opacity(checked ? 1 : 0))
             .overlay {
                 if checked {
-                    Image(systemName: "checkmark").font(PickerStyle.tick).foregroundStyle(templeBackground)
+                    Image(systemName: "checkmark").font(theme.tick).foregroundStyle(theme.onFill)
                 } else {
-                    box.strokeBorder(PickerStyle.muted.opacity(0.75), lineWidth: 1.2)
+                    box.strokeBorder(theme.muted.opacity(0.75), lineWidth: 1.2)
                 }
             }.frame(width: 16, height: 16)
     }
 }
 
-private struct PickerRowStyle: ButtonStyle {
+struct PickerRowStyle: ButtonStyle {
+    @Environment(\.threadTheme) private var theme
     var leading: CGFloat = 0
     @State private var hover = false
 
@@ -663,7 +669,7 @@ private struct PickerRowStyle: ButtonStyle {
         configuration.label
             .background {
                 RoundedRectangle(cornerRadius: 9)
-                    .fill(templeInk.opacity(configuration.isPressed ? 0.13 : (hover ? 0.065 : 0)))
+                    .fill(theme.ink.opacity(configuration.isPressed ? 0.13 : (hover ? 0.065 : 0)))
                     .padding(.vertical, leading > 0 ? 2 : 0)
                     .padding(.leading, leading)
             }
@@ -671,16 +677,17 @@ private struct PickerRowStyle: ButtonStyle {
     }
 }
 
-private struct PickerActionStyle: ButtonStyle {
+struct PickerActionStyle: ButtonStyle {
+    @Environment(\.threadTheme) private var theme
     var primary = false
     @Environment(\.isEnabled) private var enabled
     @State private var hover = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let surface = primary && enabled ? templeAccent : templeInk.opacity(hover && enabled ? 0.12 : 0.065)
-        let ink = enabled ? (primary ? templeBackground : templeInk) : PickerStyle.muted
+        let surface = primary && enabled ? theme.fill : theme.ink.opacity(hover && enabled ? 0.12 : 0.065)
+        let ink = enabled ? (primary ? theme.onFill : theme.ink) : theme.muted
         return configuration.label
-            .font(PickerStyle.tab).foregroundStyle(ink)
+            .font(theme.tab).foregroundStyle(ink)
             .padding(.horizontal, 16).frame(height: 35)
             .background(surface, in: RoundedRectangle(cornerRadius: 10))
             .brightness(primary && hover && enabled ? 0.07 : 0)

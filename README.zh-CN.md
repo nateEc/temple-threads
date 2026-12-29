@@ -10,6 +10,7 @@
 <p align="center">
   <a href="#安装">安装</a> &nbsp; · &nbsp;
   <a href="#找回侧聊">找回侧聊</a> &nbsp; · &nbsp;
+  <a href="#外观">外观</a> &nbsp; · &nbsp;
   <a href="#本地看板">本地看板</a> &nbsp; · &nbsp;
   <a href="#隐私">隐私</a> &nbsp; · &nbsp;
   <a href="README.md">English</a>
@@ -51,7 +52,18 @@ make install
 | 切换全部主会话与已选侧聊 | ⌘ 1 / ⌘ 2 |
 | 清空搜索 | Esc |
 | 保存关注列表 | ⌘ S |
+| 打开外观设置 | ⌘ , |
 | 关闭窗口并放弃未保存的改动 | ⌘ W |
+
+## 外观
+
+点菜单栏里的 **Appearance…**，打开 **Follow Codex**，菜单面板、侧聊选择器和看板就会跟随 Codex 桌面端的配色与字体。关闭开关，之前手动选好的外观就会回来。
+
+![浅色 Catppuccin 主题的实时预览，界面字体选用 Avenir Next，计时器选用 Menlo](docs/images/appearance.png)
+
+- **白天和晚上各选一套。** 提供 29 个 Codex 主题系列，共 28 套深色、16 套浅色，另保留 Temple Threads 原版绿。分别选好深浅色主题，再点 **System**，就能随 macOS 自动切换。
+- **边选字体边看效果。** 搜索 Mac 上已安装的字体。用 **UI font**（11–16 px）调整标题和标签，用 **Code font**（8–24 px）调整计时器、最近活动时间和看板计数。缺少某款字体时，应用会改用本机可用的字体，不会下载字体。
+- **更改自动保存。** 看板在下一次检查时更新。点 **Reset to defaults** 可恢复原版绿和默认字体，关注列表保持不变。
 
 ## 本地看板
 
@@ -66,7 +78,8 @@ make install
 ## 隐私
 
 - **只读访问 Codex。** 选择器从 `~/.codex/state_5.sqlite` 读取会话名称、归属和时间。看板从 `~/.codex/thread_history_1.sqlite` 读取任务状态等元数据。两者都不会写入 Codex 数据库。
-- **本机存储。** 关注列表保存在 `~/Library/Application Support/Temple Threads/tracked.json`。未读状态和上次检查到的任务 ID 存在 macOS 偏好设置中。无分析埋点，无需注册或 API 密钥。
+- **按需同步外观。** 只有打开 **Follow Codex** 才会读取 `~/.codex/config.toml` 中的外观设置。应用把当前深浅模式、三种颜色、字体名和字号写入关注列表旁的 `appearance.json`。看板状态接口只附带这些外观字段。
+- **本机存储。** 关注列表保存在 `~/Library/Application Support/Temple Threads/tracked.json`。外观偏好、未读状态和上次检查到的任务 ID 存在 macOS 偏好设置中。无分析埋点，无需注册或 API 密钥。
 - **本机可见。** 看板只监听 `127.0.0.1:8764`。同一台 Mac 上的其他程序也能读取状态接口。会话标题可能包含提示词内容并出现在系统通知中，共享屏幕前可隐藏通知预览。
 
 ## 维护

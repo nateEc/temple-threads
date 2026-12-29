@@ -10,6 +10,7 @@
 <p align="center">
   <a href="#install">Install</a> &nbsp; · &nbsp;
   <a href="#find-a-side-chat">Find a side chat</a> &nbsp; · &nbsp;
+  <a href="#appearance">Appearance</a> &nbsp; · &nbsp;
   <a href="#dashboard">Dashboard</a> &nbsp; · &nbsp;
   <a href="#privacy">Privacy</a> &nbsp; · &nbsp;
   <a href="README.zh-CN.md">简体中文</a>
@@ -51,7 +52,18 @@ Your watch list starts empty. Adding a chat sets a baseline so you won’t get a
 | Switch between All threads and Selected | ⌘ 1 / ⌘ 2 |
 | Clear a search | Esc |
 | Save the watch list | ⌘ S |
+| Open Appearance | ⌘ , |
 | Close without saving | ⌘ W |
+
+## Appearance
+
+Choose **Appearance…** from the menu bar and turn on **Follow Codex** to bring your desktop colors and fonts to the menu, side chat picker, and dashboard. Turn it off to return to your own choices.
+
+![Catppuccin in light mode with Avenir Next for the interface and Menlo for timers, shown in the live menu preview](docs/images/appearance.png)
+
+- **Pick a theme for each time of day.** Choose from 29 Codex theme families (28 dark and 16 light palettes) plus the original Temple Threads green. Pick a favorite in each mode, then select **System** to switch with macOS.
+- **Try a font before you commit.** Search the fonts on your Mac and see a live preview. Adjust **UI font** (11–16 px) for labels and titles and **Code font** (8–24 px) for timers, activity dates, and the dashboard count. Missing fonts fall back locally. No fonts are downloaded.
+- **Changes save automatically.** The dashboard updates on its next check. **Reset to defaults** restores the original green and default fonts without changing your watch list.
 
 ## Dashboard
 
@@ -66,7 +78,8 @@ The app checks every three seconds. It remembers the latest finished turn ID in 
 ## Privacy
 
 - **Read-only access to Codex.** The picker reads thread names, relationships, and dates from `~/.codex/state_5.sqlite`. The dashboard reads turn metadata from `~/.codex/thread_history_1.sqlite`. Neither component writes to Codex.
-- **Stored locally.** The watch list lives in `~/Library/Application Support/Temple Threads/tracked.json`. macOS preferences hold the unread state and last seen turn IDs. No analytics, account setup, or API key.
+- **Optional appearance sync.** Only **Follow Codex** reads appearance settings from `~/.codex/config.toml`. The app writes the active mode, three colors, font names, and sizes to `appearance.json` next to the watch list. The dashboard serves just those appearance fields alongside chat status.
+- **Stored locally.** The watch list lives in `~/Library/Application Support/Temple Threads/tracked.json`. macOS preferences hold your appearance choices, unread state, and last seen turn IDs. No analytics, account setup, or API key.
 - **Visible locally.** The dashboard listens only on `127.0.0.1:8764`. Other software on the same Mac can read its status endpoint. Chat titles can include prompt text and may appear in notifications. Hide notification previews before screen sharing.
 
 ## Maintenance
