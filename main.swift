@@ -54,7 +54,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     private var themeObserver: AnyCancellable?
     private var selectionRevision = 0
     private var fetching = false
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.1"
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.2"
     private let client = URLSession(configuration: .ephemeral)
 
     func applicationDidFinishLaunching(_ note: Notification) {

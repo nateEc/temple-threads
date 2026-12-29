@@ -13,11 +13,17 @@ import sqlite3
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
-IDENTITY = {"service": "temple-threads", "version": "1.3.1"}
+IDENTITY = {"service": "temple-threads", "version": "1.3.2"}
 CODEX = Path.home() / ".codex"
+CATALOG = CODEX / "state_5.sqlite"
 HTML = Path(__file__).with_name("index.html")
 TRACKED = Path.home() / "Library/Application Support/Temple Threads/tracked.json"
 HISTORY = (CODEX / "thread_history_1.sqlite").as_uri() + "?mode=ro"
+ROLLOUT_HISTORY = re.compile(
+    r"rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([0-9a-f-]{36})_"
+    r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl(?:\.zst)?",
+    re.IGNORECASE,
+)
 
 
 def appearance():
@@ -74,11 +80,36 @@ def tracked_sessions():
             seen.add(entry["id"])
 
 
-def session(db, entry, has_completed_at):
+def history_routes(chats):
+    """A new rollout can keep the public thread ID but use a separate history ID."""
+    if not CATALOG.exists():
+        return {}
+    routes = {}
+    # Only examine the current catalog paths. Never open or scan the rollout logs.
+    with closing(sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True, timeout=0.6)) as db:
+        db.execute("BEGIN")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(threads)")}
+        if not {"id", "rollout_path"} <= columns:
+            return routes
+        for start in range(0, len(chats), 500):
+            ids = [entry["id"] for entry in chats[start:start + 500]]
+            slots = ",".join("?" for _ in ids)
+            for public, path in db.execute(f"SELECT id, rollout_path FROM threads WHERE id IN ({slots})", ids):
+                if not isinstance(path, str) or "_" not in path:
+                    continue
+                # Require both UUIDs to belong to this exact rollout filename.
+                match = ROLLOUT_HISTORY.fullmatch(Path(path).name)
+                if match and match[1].lower() == public and match[2].lower() != public:
+                    routes[public] = match[2].lower()
+    return routes
+
+
+def session(db, entry, has_completed_at, history_id=None):
     thread_id = entry["id"]
+    source = history_id or thread_id
     row = db.execute(
         "SELECT turn_id, status, started_at FROM thread_turns "
-        "WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1", (thread_id,)
+        "WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1", (source,)
     ).fetchone()
     state = "unknown"
     if row:
@@ -92,7 +123,7 @@ def session(db, entry, has_completed_at):
         "SELECT turn_id AS id, status, duration_ms AS duration, started_at AS started, "
         f"{completed} AS completed FROM thread_turns "
         "WHERE thread_id=? AND status IN ('completed','interrupted','failed') "
-        "ORDER BY rollout_ordinal DESC LIMIT 1", (thread_id,)
+        "ORDER BY rollout_ordinal DESC LIMIT 1", (source,)
     ).fetchone()
     result = {
         "id": thread_id, "title": entry["title"], "state": state,
@@ -100,8 +131,17 @@ def session(db, entry, has_completed_at):
         "started": row["started_at"] if row else None,
         "last": dict(last) if last else None,
     }
-    # Only a proven absence of history is safe to use as an empty baseline.
-    if row is None:
+    if history_id and last:
+        # The menu can recognize a pre-upgrade result without losing a live completion.
+        prior = db.execute(
+            "SELECT turn_id FROM thread_turns WHERE thread_id=? "
+            "AND status IN ('completed','interrupted','failed') "
+            "ORDER BY rollout_ordinal DESC LIMIT 1", (thread_id,)
+        ).fetchone()
+        if prior and prior[0] != last["id"]:
+            result["previousHistoryTurnID"] = prior[0]
+    # A newly switched history can still be waiting for its first projected row.
+    if row is None and not history_id:
         result["empty"] = True
     return result
 
@@ -110,11 +150,13 @@ def snapshot():
     chats = list(tracked_sessions())
     threads = []
     if chats:
+        routes = history_routes(chats)
         with closing(sqlite3.connect(HISTORY, uri=True, timeout=1)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             columns = {col["name"] for col in db.execute("PRAGMA table_info(thread_turns)")}
-            threads = [session(db, entry, "completed_at" in columns) for entry in chats]
+            threads = [session(db, entry, "completed_at" in columns, routes.get(entry["id"]))
+                       for entry in chats]
     return {**IDENTITY, "checked": datetime.now(timezone.utc).isoformat(), "threads": threads,
             "appearance": appearance()}
 

@@ -58,14 +58,45 @@ struct UnreadStateTests {
         let historical = status("backfill", "t1", end: 1)
         precondition(state.ingest([caughtUp, historical], firstEligible: ["auto": 20, "backfill": 10]) == [caughtUp])
         precondition(state.ids == ["fresh", "auto"])
-        let ok = Data(#"{"service":"temple-threads","version":"1.3.1","threads":[]}"#.utf8)
-        let busy = Data(#"{"service":"temple-threads","version":"1.3.1","error":"history_busy"}"#.utf8)
-        let alien = Data(#"{"service":"other","version":"1.3.1","threads":[]}"#.utf8)
-        precondition((try? Snapshot.decode(ok, status: 200, version: "1.3.1"))?.threads == [])
-        do { _ = try Snapshot.decode(busy, status: 503, version: "1.3.1"); preconditionFailure() }
+        // The storage history can already contain a result that predates this launch.
+        state = UnreadState(defaults: defaults, launchedAt: 20.5)
+        let correction = try! JSONDecoder().decode(Session.self, from: Data(#"""
+        {"id":"push","title":"Push","parent":"main","group":"Group","state":"running",
+         "previousHistoryTurnID":"old-public","last":{"id":"old-storage","status":"completed","completed":19}}
+        """#.utf8))
+        precondition(!state.observe(id: "push", lastTurnID: "old-public"))
+        precondition(state.ingest([correction], firstEligible: [:]).isEmpty, "Historical alias correction emitted an alert")
+        precondition(defaults.string(forKey: "last.push") == "old-storage")
+        precondition(state.ids == ["fresh", "auto"])
+        precondition(state.ingest([correction], firstEligible: [:]).isEmpty)
+        func resolved(_ id: String, end: TimeInterval?) -> Session {
+            let turn = Turn(id: "new-storage", status: "completed", duration: nil, started: 10, completed: end)
+            return Session(id: id, title: "Push", parent: "main", group: "Group", state: "idle",
+                           started: nil, last: turn, empty: nil, previousHistoryTurnID: "old-public")
+        }
+        // Only a matching old ID is corrected. Keep existing unread dots and ordinary catch-up.
+        precondition(state.observe(id: "fresh", lastTurnID: "old-public"))
+        precondition(state.ingest([resolved("fresh", end: 19)], firstEligible: [:]).isEmpty)
+        precondition(state.ids.contains("fresh"))
+        let catchUp = resolved("push", end: 19)
+        precondition(state.ingest([catchUp], firstEligible: [:]) == [catchUp])
+        let automatic = resolved("new", end: 19)
+        precondition(state.ingest([automatic], firstEligible: ["new": 18]) == [automatic])
+        // A turn begun before launch can finish during or after launch. Missing end time is ambiguous.
+        for (id, end) in [("during", 20.0 as Double?), ("after", 21), ("unknown-end", nil)] {
+            precondition(!state.observe(id: id, lastTurnID: "old-public"))
+            let result = resolved(id, end: end)
+            precondition(state.ingest([result], firstEligible: [:]) == [result])
+            precondition(state.ingest([result], firstEligible: [:]).isEmpty)
+        }
+        let ok = Data(#"{"service":"temple-threads","version":"1.3.2","threads":[]}"#.utf8)
+        let busy = Data(#"{"service":"temple-threads","version":"1.3.2","error":"history_busy"}"#.utf8)
+        let alien = Data(#"{"service":"other","version":"1.3.2","threads":[]}"#.utf8)
+        precondition((try? Snapshot.decode(ok, status: 200, version: "1.3.2"))?.threads == [])
+        do { _ = try Snapshot.decode(busy, status: 503, version: "1.3.2"); preconditionFailure() }
         catch { precondition(error as? ServiceIssue == .historyBusy) }
-        precondition((try? Snapshot.decode(alien, status: 200, version: "1.3.1")) == nil)
-        precondition((try? Snapshot.decode(ok, status: 200, version: "1.3")) == nil)
+        precondition((try? Snapshot.decode(alien, status: 200, version: "1.3.2")) == nil)
+        precondition((try? Snapshot.decode(ok, status: 200, version: "1.3.1")) == nil)
         print("Unread state, short first turns, catch-up and service identity tests passed")
     }
 }

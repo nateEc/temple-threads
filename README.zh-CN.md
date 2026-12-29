@@ -104,7 +104,7 @@ make install
 
 ## 隐私
 
-- **只读访问 Codex。** 选择器和自动关注功能从 `~/.codex/state_5.sqlite` 读取会话名称、归属和时间。看板从 `~/.codex/thread_history_1.sqlite` 读取任务状态等元数据。两者都不会写入 Codex 数据库。
+- **只读访问 Codex。** 选择器和自动关注功能从 `~/.codex/state_5.sqlite` 读取会话名称、归属和时间。看板根据同一个库里记录的当前日志文件名，从 `~/.codex/thread_history_1.sqlite` 查询任务状态等元数据。即使 Codex 切换了历史记录，状态和提醒也会跟随当前任务。应用保留原会话链接，不打开日志文件。
 - **按需同步外观。** 只有打开 **Follow Codex** 才会读取 `~/.codex/config.toml` 中的外观设置。应用把当前深浅模式、三种颜色、字体名和字号写入关注列表旁的 `appearance.json`。看板状态接口只附带这些外观字段。
 - **本机存储。** 关注列表和规则保存在 `~/Library/Application Support/Temple Threads/tracked.json`，前一份备份保存在同目录的 `tracked.previous.json`。外观偏好、未读状态和上次检查到的任务 ID 存在 macOS 偏好设置中。无分析埋点，无需注册或 API 密钥。
 - **本机可见。** 看板只监听 `127.0.0.1:8764`。同一台 Mac 上的其他程序也能读取状态接口。会话标题可能包含提示词内容并出现在系统通知中，共享屏幕前可隐藏通知预览。

@@ -4,10 +4,12 @@ import Observation
 @Observable
 final class UnreadState {
     private let defaults: UserDefaults
+    private let launchSecond: TimeInterval
     private(set) var ids: Set<String>
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, launchedAt: TimeInterval = Date().timeIntervalSince1970) {
         self.defaults = defaults
+        launchSecond = floor(launchedAt)
         ids = Set(defaults.stringArray(forKey: "unread") ?? [])
     }
 
@@ -18,18 +20,23 @@ final class UnreadState {
             let end = session.last?.completed ?? session.last?.started
             let since = firstEligible[session.id]
             let arrivedSinceActivation = end.map { $0 >= (since ?? .infinity) } ?? false
-            return observe(id: session.id, lastTurnID: session.last?.id, includeFirst: arrivedSinceActivation)
+            // Only a confirmed completion before launch may correct a stale public-history baseline.
+            let predatesLaunch = session.last?.completed.map { $0 < launchSecond } ?? false
+            return observe(id: session.id, lastTurnID: session.last?.id, includeFirst: arrivedSinceActivation,
+                           supersededTurnID: predatesLaunch ? session.previousHistoryTurnID : nil)
         }
     }
 
     /// A confirmed empty history sets a baseline before the first short turn.
     /// A missing result on a later poll must never erase a known turn.
-    func observe(id: String, lastTurnID: String?, includeFirst: Bool = false) -> Bool {
+    func observe(id: String, lastTurnID: String?, includeFirst: Bool = false,
+                 supersededTurnID: String? = nil) -> Bool {
         let key = "last." + id
         let previous = defaults.string(forKey: key)
         let current = lastTurnID ?? ""
         guard previous != current, previous == nil || !current.isEmpty else { return false }
         defaults.set(current, forKey: key)
+        if let supersededTurnID, supersededTurnID == previous { return false }
         guard previous != nil || (includeFirst && !current.isEmpty) else { return false }
         if !ids.contains(id) {
             ids.insert(id)

@@ -21,6 +21,7 @@ struct Session: Decodable, Identifiable, Equatable {
     let started: Double?
     let last: Turn?
     let empty: Bool?
+    var previousHistoryTurnID: String? = nil
 }
 
 enum ServiceIssue: String, Error {

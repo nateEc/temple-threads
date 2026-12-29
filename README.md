@@ -104,7 +104,7 @@ The app checks every three seconds. It remembers the latest finished turn ID in 
 
 ## Privacy
 
-- **Read-only access to Codex.** The picker and Auto Watch read thread names, relationships, and dates from `~/.codex/state_5.sqlite`. The dashboard reads turn metadata from `~/.codex/thread_history_1.sqlite`. Neither component writes to Codex.
+- **Read-only access to Codex.** The picker and Auto Watch read names, relationships, and dates from `~/.codex/state_5.sqlite`. The dashboard uses each watched thread’s current rollout filename from the same database to find its turn metadata in `~/.codex/thread_history_1.sqlite`. This keeps status and alerts tied to the latest run even when Codex changes how it stores the history. The app keeps the original conversation link and never opens the rollout files.
 - **Optional appearance sync.** Only **Follow Codex** reads appearance settings from `~/.codex/config.toml`. The app writes the active mode, three colors, font names, and sizes to `appearance.json` next to the watch list. The dashboard serves just those appearance fields alongside chat status.
 - **Stored locally.** The watch list and rules live in `~/Library/Application Support/Temple Threads/tracked.json`. The previous copy is saved as `tracked.previous.json`. macOS preferences hold your appearance choices, unread state, and last seen turn IDs. No analytics, account setup, or API key.
 - **Visible locally.** The dashboard listens only on `127.0.0.1:8764`. Other software on the same Mac can read its status endpoint. Chat titles can include prompt text and may appear in notifications. Hide notification previews before screen sharing.

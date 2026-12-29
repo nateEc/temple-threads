@@ -20,7 +20,8 @@ class DashboardTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         history = self.history = root / "history.sqlite"
-        paths = patch.multiple(serve, TRACKED=root / "tracked.json",
+        self.catalog = root / "state.sqlite"
+        paths = patch.multiple(serve, TRACKED=root / "tracked.json", CATALOG=self.catalog,
                                HISTORY=history.as_uri() + "?mode=ro")
         paths.start()
         self.addCleanup(paths.stop)
@@ -37,6 +38,79 @@ class DashboardTests(unittest.TestCase):
         self.db.execute("INSERT INTO thread_turns VALUES (?, ?, ?, ?, ?, ?)",
                         (self.chat["id"], ordinal, f"turn-{ordinal}", status, 100 + ordinal, duration))
         self.db.commit()
+
+    def route(self, history_id, public_id=None):
+        public = public_id or self.chat["id"]
+        path = f"/private/rollout-2026-01-01T01-02-03-{public}_{history_id}.jsonl"
+        with sqlite3.connect(self.catalog) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rollout_path TEXT)")
+            db.execute("INSERT OR REPLACE INTO threads VALUES (?,?)", (self.chat["id"], path))
+
+    def test_live_history_after_rollout_change_keeps_original_link(self):
+        self.turn(500, "completed", 150)
+        storage = str(uuid4())
+        self.route(storage)
+        self.db.executemany("INSERT INTO thread_turns VALUES (?, ?, ?, ?, ?, ?)", [
+            (storage, 1, "new-result", "completed", 650, 2000),
+            (storage, 2, "live", "inProgress", 670, None),
+        ])
+        self.db.commit()
+        data = json.loads(self.request().wfile.getvalue())
+        row, = data["threads"]
+        self.assertEqual((row["state"], row["started"]), ("running", 670))
+        self.assertEqual(row["id"], self.chat["id"])
+        self.assertEqual(row["last"]["id"], "new-result")
+        self.assertEqual(row["previousHistoryTurnID"], "turn-500")
+        self.assertNotIn(storage, json.dumps(data))
+        self.assertNotIn("rollout-", json.dumps(data))
+        self.db.execute("UPDATE thread_turns SET status='completed', duration_ms=1300 WHERE turn_id='live'")
+        self.db.commit()
+        done, = serve.snapshot()["threads"]
+        self.assertEqual((done["id"], done["state"], done["last"]["id"]),
+                         (self.chat["id"], "idle", "live"))
+        self.assertEqual(done["last"]["duration"], 1300)
+        self.assertEqual(serve.snapshot()["threads"], [done])
+
+    def test_current_rollout_is_authoritative_and_can_change_again(self):
+        self.turn(5, "inProgress")
+        storage = str(uuid4())
+        self.route(storage)
+        # Until the first row exists in the new history, the abandoned run is not live.
+        pending, = serve.snapshot()["threads"]
+        self.assertEqual(pending["state"], "unknown")
+        self.assertNotIn("empty", pending)
+        self.db.execute("INSERT INTO thread_turns VALUES (?,1,'next','inProgress',200,NULL)", (storage,))
+        self.db.commit()
+        running, = serve.snapshot()["threads"]
+        self.assertEqual((running["state"], running["started"], running["last"]), ("running", 200, None))
+        other = str(uuid4())
+        self.route(other)
+        self.db.execute("INSERT INTO thread_turns VALUES (?,1,'final','interrupted',220,900)", (other,))
+        self.db.commit()
+        stopped, = serve.snapshot()["threads"]
+        self.assertEqual((stopped["state"], stopped["last"]["id"]), ("idle", "final"))
+
+    def test_only_an_exact_rollout_for_the_watched_chat_can_redirect_history(self):
+        self.turn(1, "completed")
+        other = str(uuid4())
+        self.db.execute("INSERT INTO thread_turns VALUES (?,1,'foreign','inProgress',201,NULL)", (other,))
+        self.db.commit()
+        for storage, public in [(other, str(uuid4())), ("bad", None), (other + ".jsonl.extra", None)]:
+            self.route(storage, public)
+            row, = serve.snapshot()["threads"]
+            self.assertEqual((row["state"], row["last"]["id"]), ("idle", "turn-1"))
+            self.assertNotIn("previousHistoryTurnID", row)
+
+    def test_busy_catalog_does_not_replay_the_prior_result(self):
+        self.turn(5, "completed")
+        storage = str(uuid4())
+        self.route(storage)
+        self.db.execute("INSERT INTO thread_turns VALUES (?,1,'current','inProgress',200,NULL)", (storage,))
+        self.db.commit()
+        with sqlite3.connect(self.catalog) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            self.assert_status_error("history_busy")
+        self.assertEqual(serve.snapshot()["threads"][0]["state"], "running")
 
     def test_watch_list_preserves_order_and_first_occurrence(self):
         other = dict(self.chat, id=str(uuid4()), title="Edit docs")
@@ -117,7 +191,7 @@ class DashboardTests(unittest.TestCase):
         response.send_header.assert_any_call("Cache-Control", "no-store")
         data = json.loads(response.wfile.getvalue())
         self.assertEqual(data["threads"][0]["id"], self.chat["id"])
-        self.assertEqual((data["service"], data["version"]), ("temple-threads", "1.3.1"))
+        self.assertEqual((data["service"], data["version"]), ("temple-threads", "1.3.2"))
 
     def test_health_identifies_the_running_server_without_data_files(self):
         serve.TRACKED.unlink()
@@ -126,14 +200,14 @@ class DashboardTests(unittest.TestCase):
         response = self.request(path="/health")
         response.send_response.assert_called_once_with(200)
         self.assertEqual(json.loads(response.wfile.getvalue()),
-                         dict(service="temple-threads", version="1.3.1", pid=os.getpid()))
+                         dict(service="temple-threads", version="1.3.2", pid=os.getpid()))
 
     def assert_status_error(self, code):
         response = self.request()
         response.send_response.assert_called_once_with(503)
         response.send_header.assert_any_call("Cache-Control", "no-store")
         self.assertEqual(json.loads(response.wfile.getvalue()),
-                         dict(service="temple-threads", version="1.3.1", error=code))
+                         dict(service="temple-threads", version="1.3.2", error=code))
 
     def test_broken_watch_list_returns_a_specific_error(self):
         serve.TRACKED.write_text("{")
