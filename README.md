@@ -33,25 +33,27 @@ make install
 
 The installer builds the app on your Mac, puts it in `~/Applications`, and starts the menu bar app and local dashboard at login. It runs under your account without `sudo`.
 
-1. Click **0/0** in the menu bar and choose **Add side chats…**
-2. Expand a main thread, check the side chats you care about, and click **Save changes**.
+1. Create a new main thread in Codex and start a side chat. It appears in the menu bar automatically.
+2. To include older chats, choose **Add side chats…** in the menu, check the ones you want, and click **Save changes**.
 3. If you want macOS alerts, allow notifications and use **Test alert** to try the round trip back to Codex.
 
 Your watch list starts empty. Adding an existing chat won’t trigger alerts for past results. The installer verifies that both processes are running and that the dashboard on port 8764 belongs to this installation. If startup fails during an upgrade, it restores the previous installation.
 
 ## Auto Watch
 
-**Pick a project once.** Open **Add side chats…** and use the **Auto Watch** column next to a main thread. Click **Save changes** to apply your choice.
+**Auto Watch starts with the first side chat.** After you first launch v1.3.1, every main thread you create defaults to **New**. The app picks up side chats you start directly under it, even those you created while the app was closed.
+
+In **Add side chats…**, **Auto-watch new main threads** is on by default. Turning it off keeps existing groups as they are. Turning it back on applies only to main threads you create after saving. Use the **Auto Watch** column for individual groups, then click **Save changes**.
 
 | Mode | What gets watched |
 | --- | --- |
 | Manual | Only the side chats you check. |
-| **New side chats** (default) | Your picks and every side chat created under that main thread after you save. |
+| **New side chats** (default) | Your picks and every side chat created under that main thread from the moment the rule takes effect. |
 | All side chats | All current and future side chats under that main thread, even if a search hides some rows. |
 
-Selecting your first chat in a group sets it to **New**. Upgrading from v1.2 keeps your picks and starts **New** for those groups on first launch. Other groups stay manual. Reviving an older conversation won’t add it.
+**Upgrading?** Your rules and exclusions stay in place. If you upgrade from v1.2, groups with watched chats start in **New**. Older groups you’ve never selected stay manual. Picking your first chat in one of those groups turns on **New** by default.
 
-Uncheck a chat to exclude it. Switch a group to **Manual** to stop automatic additions and keep your picks. The menu bar app checks for new chats and title changes every three seconds. When you reopen it, it also picks up chats created while it was closed.
+Uncheck a chat to exclude it. Switch a group to **Manual** to stop automatic additions and keep your picks. The app checks for new chats and title changes every three seconds. Reviving an older conversation won’t add it.
 
 ## Unread results
 
@@ -65,7 +67,7 @@ Unread dots survive restarts. Turning notifications back on won’t replay alert
 
 ## Find a side chat
 
-![The side chat picker with Checkout redesign expanded, creation and activity dates, and an Auto Watch control for each main thread](docs/images/side-chats.png)
+![The picker shows each main thread’s Auto Watch mode and each side chat’s creation date and last activity](docs/images/side-chats.png)
 
 **Already closed the chat?** If Codex still has it in local history, you can find it here. Search by title, creation date, ID, or a pasted `codex://threads/…` link. A main thread link reveals its side chats. A side chat link goes straight to the matching row.
 

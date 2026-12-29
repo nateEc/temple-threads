@@ -13,7 +13,7 @@ import sqlite3
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
-IDENTITY = {"service": "temple-threads", "version": "1.3"}
+IDENTITY = {"service": "temple-threads", "version": "1.3.1"}
 CODEX = Path.home() / ".codex"
 HTML = Path(__file__).with_name("index.html")
 TRACKED = Path.home() / "Library/Application Support/Temple Threads/tracked.json"
@@ -55,7 +55,7 @@ def appearance():
 def tracked_sessions():
     entries = json.loads(TRACKED.read_text())
     if isinstance(entries, dict):
-        if entries.get("version") != 2 or not isinstance(entries.get("rules"), dict):
+        if entries.get("version") not in (2, 3) or not isinstance(entries.get("rules"), dict):
             raise ValueError("Invalid watch list")
         entries = entries.get("chats")
     if not isinstance(entries, list):

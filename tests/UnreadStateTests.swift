@@ -58,14 +58,14 @@ struct UnreadStateTests {
         let historical = status("backfill", "t1", end: 1)
         precondition(state.ingest([caughtUp, historical], firstEligible: ["auto": 20, "backfill": 10]) == [caughtUp])
         precondition(state.ids == ["fresh", "auto"])
-        let ok = Data(#"{"service":"temple-threads","version":"1.3","threads":[]}"#.utf8)
-        let busy = Data(#"{"service":"temple-threads","version":"1.3","error":"history_busy"}"#.utf8)
-        let alien = Data(#"{"service":"other","version":"1.3","threads":[]}"#.utf8)
-        precondition((try? Snapshot.decode(ok, status: 200, version: "1.3"))?.threads == [])
-        do { _ = try Snapshot.decode(busy, status: 503, version: "1.3"); preconditionFailure() }
+        let ok = Data(#"{"service":"temple-threads","version":"1.3.1","threads":[]}"#.utf8)
+        let busy = Data(#"{"service":"temple-threads","version":"1.3.1","error":"history_busy"}"#.utf8)
+        let alien = Data(#"{"service":"other","version":"1.3.1","threads":[]}"#.utf8)
+        precondition((try? Snapshot.decode(ok, status: 200, version: "1.3.1"))?.threads == [])
+        do { _ = try Snapshot.decode(busy, status: 503, version: "1.3.1"); preconditionFailure() }
         catch { precondition(error as? ServiceIssue == .historyBusy) }
-        precondition((try? Snapshot.decode(alien, status: 200, version: "1.3")) == nil)
-        precondition((try? Snapshot.decode(ok, status: 200, version: "1.2")) == nil)
+        precondition((try? Snapshot.decode(alien, status: 200, version: "1.3.1")) == nil)
+        precondition((try? Snapshot.decode(ok, status: 200, version: "1.3")) == nil)
         print("Unread state, short first turns, catch-up and service identity tests passed")
     }
 }

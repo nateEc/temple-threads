@@ -37,7 +37,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     @Published var sessions: [Session] = []
     @Published private(set) var issue: ServiceIssue? = .starting
     @Published private(set) var catalogWarning: String?
-    @Published private(set) var autoCount = 0
+    @Published private(set) var watchingForNewChats = false
     private(set) var lastSuccess: Date?
     var online: Bool { issue == nil }
     let unread = UnreadState()
@@ -54,7 +54,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     private var themeObserver: AnyCancellable?
     private var selectionRevision = 0
     private var fetching = false
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3"
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.1"
     private let client = URLSession(configuration: .ephemeral)
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -193,10 +193,16 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed = false
         style(window, appearance.theme)
-        let view = SideChatPicker(onSave: { [weak self] original, selected, modes, choices in
+        let view = SideChatPicker(onLoad: { [weak self] entries in
+            let current = try WatchList.load()
+            let synced = try current.syncing(entries)
+            if synced != current { self?.applySelection(removed: []) }
+            return synced
+        }, onSave: { [weak self] original, selected, modes, choices, watchNewThreads in
             let latest = try WatchList.load()
             var next = latest
-            try next.apply(original: original, selected: selected, modes: modes, choices: choices.map(\.chat))
+            try next.apply(original: original, selected: selected, modes: modes,
+                           choices: choices.map(\.chat), watchNewThreads: watchNewThreads)
             try next.save(replacing: latest)
             self?.applySelection(removed: latest.ids.subtracting(next.ids))
         }, onRead: { [weak self] in self?.markRead($0) }, close: { [weak window] in window?.close() })
@@ -252,25 +258,21 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
                 let current = try WatchList.load()
                 var list = current
                 var warning: String?
-                if !current.chats.isEmpty || !current.modes.isEmpty {
+                if !current.chats.isEmpty || current.watchingForNewChats {
                     let entries = await Task.detached(priority: .utility) { try? CatalogEntry.read() }.value
                     guard revision == selectionRevision else { return }
                     if let entries {
-                        list.reconcile(entries)
-                        if list != current {
-                            do {
-                                try list.save(replacing: current)
-                            } catch {
-                                list = current
-                                warning = "Can’t save new side chats. Check access to the watch list."
-                            }
+                        do {
+                            list = try current.syncing(entries)
+                        } catch {
+                            warning = "Can’t save new side chats. Check access to the watch list."
                         }
                     } else {
                         warning = "Can’t read the Codex catalog. Auto Watch and title updates are paused."
                     }
                 }
                 if warning != catalogWarning { catalogWarning = warning }
-                if autoCount != list.modes.count { autoCount = list.modes.count }
+                if watchingForNewChats != list.watchingForNewChats { watchingForNewChats = list.watchingForNewChats }
                 let request = URLRequest(url: dashboard.appendingPathComponent("status"),
                                          cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
                 let (data, response) = try await client.data(for: request)
@@ -416,7 +418,7 @@ struct Panel: View {
                 diagnostic(warning)
             }
             if model.sessions.isEmpty && model.online {
-                Text(model.autoCount == 0 ? "No side chats selected" : "Watching for new side chats…")
+                Text(model.watchingForNewChats ? "Watching for new side chats…" : "No side chats selected")
                     .font(theme.ui(11.5)).foregroundStyle(theme.muted)
             } else if CGFloat(listHeight) > listLimit {
                 ScrollView { sessionGroups }.frame(height: listLimit)

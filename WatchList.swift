@@ -12,6 +12,8 @@ struct SideChat: Codable, Identifiable, Equatable {
 struct CatalogEntry {
     let chat: SideChat
     let created, active: TimeInterval
+    // Only direct children of user-created main threads inherit the default.
+    var mainCreated: TimeInterval? = nil
 
     static func read(path: String = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".codex/state_5.sqlite").path) throws -> [Self] {
@@ -24,11 +26,15 @@ struct CatalogEntry {
         // Older versions of Codex only store seconds.
         let hasMillis = sqlite3_table_column_metadata(db, nil, "threads", "created_at_ms",
                                                       nil, nil, nil, nil, nil) == SQLITE_OK
-        let created = hasMillis ? "COALESCE(NULLIF(t.created_at_ms,0)/1000.0,t.created_at)" : "t.created_at"
+        func created(_ alias: String) -> String {
+            hasMillis ? "COALESCE(NULLIF(\(alias).created_at_ms,0)/1000.0,\(alias).created_at)" : "\(alias).created_at"
+        }
         let sql = """
             SELECT t.id, COALESCE(NULLIF(t.name,''), substr(t.title,1,90), ''),
                    t.attached_thread_parent_id, COALESCE(NULLIF(p.name,''), substr(p.title,1,90), ''),
-                   COALESCE(NULLIF(t.recency_at,0), t.created_at), \(created)
+                   COALESCE(NULLIF(t.recency_at,0), t.created_at), \(created("t")),
+                   CASE WHEN p.thread_source = 'user' AND p.attached_thread_parent_id IS NULL
+                        THEN \(created("p")) END
             FROM threads t LEFT JOIN threads p ON p.id = t.attached_thread_parent_id
             WHERE t.attached_thread_parent_id IS NOT NULL AND t.thread_source = 'user'
             ORDER BY 5 DESC, t.id
@@ -53,8 +59,9 @@ struct CatalogEntry {
             let title = text(1), group = text(3)
             let chat = SideChat(id: id, title: title.isEmpty ? id : title, parent: parent,
                                 group: group.isEmpty ? parent : group)
+            let main = sqlite3_column_type(statement, 6) == SQLITE_NULL ? nil : sqlite3_column_double(statement, 6)
             entries.append(Self(chat: chat, created: sqlite3_column_double(statement, 5),
-                                active: sqlite3_column_double(statement, 4)))
+                                active: sqlite3_column_double(statement, 4), mainCreated: main))
         }
     }
 }
@@ -81,7 +88,11 @@ enum WatchError: LocalizedError {
 }
 
 struct WatchList: Codable, Equatable {
-    private var version = 2
+    private var version = 3
+    // Keep this cutoff across restarts. A nil cutoff disables inheritance for future groups.
+    private var newThreadsSince: TimeInterval?
+    var watchNewThreads: Bool { newThreadsSince != nil }
+    var watchingForNewChats: Bool { watchNewThreads || rules.values.contains { $0.mode != .manual } }
     private(set) var chats: [SideChat] = []
     private var rules: [String: WatchRule] = [:]
     // Preserve the start of monitoring across a restart before a chat's first status poll.
@@ -94,11 +105,16 @@ struct WatchList: Codable, Equatable {
         var known = Dictionary(uniqueKeysWithValues: chats.enumerated().map { ($1.id, $0) })
         for entry in entries {
             let chat = entry.chat
+            if rules[chat.parent] == nil, let since = newThreadsSince,
+               let mainCreated = entry.mainCreated, mainCreated > since {
+                // Inherit the original cutoff so even the first already-finished chat is eligible.
+                rules[chat.parent] = WatchRule(mode: .new, since: since)
+            }
             if let index = known[chat.id] {
                 if chats[index] != chat { chats[index] = chat }
                 continue
             }
-            guard let rule = rules[chat.parent], !rule.excluded.contains(chat.id) else { continue }
+            guard let rule = rules[chat.parent], rule.mode != .manual, !rule.excluded.contains(chat.id) else { continue }
             let fresh = entry.created > rule.since
             guard rule.mode == .all || fresh else { continue }
             // New chats can finish before they are discovered. Never backfill historical results in All.
@@ -108,26 +124,37 @@ struct WatchList: Codable, Equatable {
         }
     }
 
+    /// The monitor and picker share one snapshot, even when opened before the next poll.
+    func syncing(_ entries: [CatalogEntry], to file: URL = SideChat.file) throws -> Self {
+        var updated = self
+        updated.reconcile(entries)
+        if updated != self { try updated.save(to: file, replacing: self) }
+        return updated
+    }
+
     /// Apply a draft as a delta so background discoveries and renames survive a long-open picker.
     mutating func apply(original: Self, selected: Set<String>, modes: [String: WatchMode],
-                        choices: [SideChat], now: TimeInterval = Date().timeIntervalSince1970) throws {
-        guard original.rules == rules, original.ids.isSubset(of: ids) else { throw WatchError.changed }
+                        choices: [SideChat], watchNewThreads: Bool? = nil,
+                        now: TimeInterval = Date().timeIntervalSince1970) throws {
+        guard original.newThreadsSince == newThreadsSince, original.ids.isSubset(of: ids),
+              original.rules.allSatisfy({ rules[$0.key] == $0.value }) else { throw WatchError.changed }
+        if let watchNewThreads, watchNewThreads != self.watchNewThreads {
+            newThreadsSince = watchNewThreads ? now : nil
+        }
         let removed = original.ids.subtracting(selected)
         let added = selected.subtracting(original.ids)
         let current = ids
-        for (parent, mode) in modes where mode != (rules[parent]?.mode ?? .manual) {
-            if mode == .manual {
-                rules.removeValue(forKey: parent)
-            } else {
-                var rule = WatchRule(mode: mode, since: now)
-                if mode == .all {
-                    rule.excluded = Set(choices.lazy.filter { $0.parent == parent && !selected.contains($0.id) }.map(\.id))
-                }
-                rules[parent] = rule
+        for (parent, mode) in modes where mode != (original.rules[parent]?.mode ?? .manual) {
+            guard rules[parent] == original.rules[parent] else { throw WatchError.changed }
+            // Manual is an explicit override even if the user removes the group's last chat.
+            var rule = WatchRule(mode: mode, since: now)
+            if mode == .all {
+                rule.excluded = Set(choices.lazy.filter { $0.parent == parent && !selected.contains($0.id) }.map(\.id))
             }
+            rules[parent] = rule
         }
         for chat in chats where removed.contains(chat.id) {
-            rules[chat.parent]?.excluded.insert(chat.id)
+            if rules[chat.parent]?.mode != .manual { rules[chat.parent]?.excluded.insert(chat.id) }
             firstEligible.removeValue(forKey: chat.id)
         }
         chats.removeAll { removed.contains($0.id) }
@@ -142,7 +169,7 @@ struct WatchList: Codable, Equatable {
         file.deletingLastPathComponent().appendingPathComponent("tracked.previous.json")
     }
 
-    private static func decode(_ data: Data, now: TimeInterval) throws -> (list: Self, legacy: Bool) {
+    private static func decode(_ data: Data, now: TimeInterval) throws -> (list: Self, migrating: Bool) {
         let decoder = JSONDecoder()
         var list = Self()
         let legacy = try? decoder.decode([SideChat].self, from: data)
@@ -154,28 +181,33 @@ struct WatchList: Codable, Equatable {
             }
         } else {
             struct Header: Decodable { let version: Int }
-            if let header = try? decoder.decode(Header.self, from: data), header.version > 2 {
+            if let header = try? decoder.decode(Header.self, from: data), header.version > 3 {
                 throw WatchError.newer
             }
-            guard let decoded = try? decoder.decode(Self.self, from: data), decoded.version == 2
+            guard let decoded = try? decoder.decode(Self.self, from: data), [2, 3].contains(decoded.version)
             else { throw WatchError.invalid }
             list = decoded
         }
+        let migrating = legacy != nil || list.version == 2
+        if migrating {
+            list.version = 3
+            list.newThreadsSince = now
+        }
         func valid(_ value: String) -> Bool { UUID(uuidString: value)?.uuidString.lowercased() == value }
         let ids = list.ids
-        guard ids.count == list.chats.count,
+        guard list.newThreadsSince.map({ $0 > 0 }) ?? true, ids.count == list.chats.count,
               list.firstEligible.allSatisfy({ ids.contains($0.key) && $0.value > 0 }),
               list.chats.allSatisfy({ valid($0.id) && valid($0.parent) }),
-              list.rules.allSatisfy({ valid($0.key) && $0.value.mode != .manual && $0.value.since > 0 &&
+              list.rules.allSatisfy({ valid($0.key) && $0.value.since > 0 &&
                   $0.value.excluded.allSatisfy(valid) }) else { throw WatchError.invalid }
-        return (list, legacy != nil)
+        return (list, migrating)
     }
 
     static func load(from file: URL = SideChat.file,
                      now: TimeInterval = Date().timeIntervalSince1970) throws -> Self {
         let data = try Data(contentsOf: file)
-        let (list, legacy) = try decode(data, now: now)
-        if legacy { try list.save(to: file) }
+        let (list, migrating) = try decode(data, now: now)
+        if migrating { try list.save(to: file) }
         return list
     }
 

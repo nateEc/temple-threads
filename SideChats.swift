@@ -42,8 +42,8 @@ struct Candidate: Identifiable {
         searchText.contains(term)
     }
 
-    static func catalog() throws -> [Candidate] {
-        try CatalogEntry.read().map { entry in
+    static func catalog(_ entries: [CatalogEntry]) -> [Candidate] {
+        entries.map { entry in
             Candidate(chat: entry.chat,
                       date: entry.active > 0 ? Date(timeIntervalSince1970: entry.active) : nil,
                       createdAt: entry.created > 0 ? Date(timeIntervalSince1970: entry.created) : nil)
@@ -72,7 +72,8 @@ struct ChatGroup: Identifiable {
 struct SideChatPicker: View {
     @Environment(\.threadTheme) private var theme
     @Environment(UnreadState.self) private var unread
-    let onSave: (WatchList, Set<String>, [String: WatchMode], [Candidate]) throws -> Void
+    let onLoad: ([CatalogEntry]) throws -> WatchList
+    let onSave: (WatchList, Set<String>, [String: WatchMode], [Candidate], Bool) throws -> Void
     let onRead: (String) -> Void
     let close: () -> Void
     @State private var choices: [Candidate] = []
@@ -83,6 +84,7 @@ struct SideChatPicker: View {
     @State private var term = ""
     @State private var original = WatchList()
     @State private var modes: [String: WatchMode] = [:]
+    @State private var watchNewThreads = true
     @State private var implicitNew = Set<String>()
     @State private var selected = Set<String>()
     @State private var search = ""
@@ -111,10 +113,11 @@ struct SideChatPicker: View {
         ready = false
         message = nil
         do {
-            let watchList = try WatchList.load()
+            let raw = try await Task.detached(priority: .userInitiated) { try CatalogEntry.read() }.value
+            let watchList = try onLoad(raw)
             let tracked = watchList.chats
-            let (entries, sections) = try await Task.detached(priority: .userInitiated) {
-                var catalog = try Candidate.catalog()
+            let (entries, sections) = await Task.detached(priority: .userInitiated) {
+                var catalog = Candidate.catalog(raw)
                 let available = Set(catalog.map(\.id))
                 for chat in tracked where !available.contains(chat.id) {
                     catalog.append(Candidate(chat: chat, date: nil))
@@ -127,6 +130,7 @@ struct SideChatPicker: View {
             filter(search)
             original = watchList
             modes = watchList.modes
+            watchNewThreads = watchList.watchNewThreads
             implicitNew.removeAll()
             selected = Set(tracked.map(\.id))
             ready = true
@@ -138,7 +142,7 @@ struct SideChatPicker: View {
 
     private func save() {
         do {
-            try onSave(original, selected, modes, choices)
+            try onSave(original, selected, modes, choices, watchNewThreads)
             close()
         } catch {
             message = "Could not save changes. \(error.localizedDescription)"
@@ -494,19 +498,39 @@ struct SideChatPicker: View {
         }
     }
 
+    private var newThreadDefault: some View {
+        Toggle(isOn: $watchNewThreads) {
+            HStack(spacing: 8) {
+                Image(systemName: "bolt.fill").font(theme.symbol)
+                    .foregroundStyle(watchNewThreads ? theme.accent : theme.muted)
+                Text("Auto-watch new main threads").font(theme.tab)
+                if !compact {
+                    Text("Includes the first side chat").font(theme.caption).foregroundStyle(theme.muted)
+                }
+                Spacer(minLength: 4)
+            }.lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .toggleStyle(.switch).controlSize(.small)
+        .accessibilityLabel("Auto-watch new main threads")
+        .help("Watch every side chat under newly created main threads. Existing groups keep their settings.")
+        .padding(.horizontal, theme.gutter).frame(height: 40)
+        .background(theme.dock).overlay(alignment: .top) { PickerRule() }
+    }
+
     private var footer: some View {
         let previous = Set(original.chats.map(\.id))
         let additions = selected.subtracting(previous).count
         let removals = previous.subtracting(selected).count
         let initialModes = original.modes
-        let changed = modes.count { id, mode in (initialModes[id] ?? .manual) != mode }
-        let dirty = additions + removals + changed > 0
+        let changed = watchNewThreads != original.watchNewThreads ||
+            modes.contains { id, mode in (initialModes[id] ?? .manual) != mode }
+        let dirty = additions + removals > 0 || changed
         let count = groups.count { group in group.chats.contains { selected.contains($0.id) } }
         let chats = selected.count == 1 ? "1 chat" : "\(selected.count) chats"
         let threads = count == 1 ? "1 thread" : "\(count) threads"
         let changes = [additions > 0 ? "\(additions) added" : nil,
                        removals > 0 ? "\(removals) removed" : nil,
-                       changed > 0 ? "Auto Watch updated" : nil].compactMap { $0 }
+                       changed ? "Auto Watch updated" : nil].compactMap { $0 }
         return HStack(spacing: 10) {
             if ready {
                 Image(systemName: selected.isEmpty ? "bell.slash" : "bell.badge")
@@ -571,6 +595,7 @@ struct SideChatPicker: View {
             } else {
                 Spacer()
             }
+            if ready { newThreadDefault }
             footer
         }
         .frame(minWidth: 520, minHeight: 370)
