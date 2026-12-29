@@ -171,6 +171,17 @@ extension EnvironmentValues {
     @Entry var threadTheme = ThreadTheme.original
 }
 
+struct UnreadDot: View {
+    @Environment(\.threadTheme) private var theme
+
+    var body: some View {
+        Circle()
+            .fill(RGB(theme.dark ? "#ff4549" : "#df1d2e").color)
+            .frame(width: 8, height: 8)
+            .accessibilityLabel("Unread")
+    }
+}
+
 enum ThemeMode: String, CaseIterable, Codable {
     case light, dark, system
 }

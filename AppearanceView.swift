@@ -149,7 +149,11 @@ struct AppearanceView: View {
 
     private func previewRow(_ title: String, running: Bool) -> some View {
         HStack(spacing: 8) {
-            Circle().fill(running ? theme.ink.opacity(0.3) : theme.accent).frame(width: 6, height: 6)
+            if running {
+                Circle().fill(theme.ink.opacity(0.3)).frame(width: 6, height: 6).frame(width: 8)
+            } else {
+                UnreadDot()
+            }
             Text(title).font(theme.ui(13, .medium)).foregroundStyle(theme.ink)
             Spacer(minLength: 2)
             if running {

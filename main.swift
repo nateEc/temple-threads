@@ -61,12 +61,13 @@ func notification(for session: Session, test: Bool = false) -> UNNotificationReq
 final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     @Published var sessions: [Session] = []
     @Published var online = false
-    @Published var unread = Set(defaults.stringArray(forKey: "unread") ?? [])
+    let unread = UnreadState()
     @Published var permission: UNAuthorizationStatus = .notDetermined
     @Published var errorMessage: String?
     var running: Int { sessions.filter { $0.state == "running" }.count }
     var permitted: Bool { permission == .authorized || permission == .provisional }
     private var statusItem: NSStatusItem!
+    private let mark = StatusMark(frame: .zero)
     private let panel = MenuWindow()
     let appearance = AppearanceStore()
     private var picker: NSWindow?
@@ -220,7 +221,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         let view = SideChatPicker(onSave: { [weak self] before, after in
             self?.applySelection(before: before, after: after)
         }, close: { [weak window] in window?.close() })
-        window.contentView = NSHostingView(rootView: Themed(store: appearance) { view })
+        window.contentView = NSHostingView(rootView: Themed(store: appearance) { view }.environment(unread))
         window.contentMinSize = NSSize(width: 520, height: 370)
         window.center()
         picker = window
@@ -233,11 +234,10 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         let ids = Set(after.map(\.id))
         let removed = Set(before.map(\.id)).subtracting(ids)
         for id in removed {
-            defaults.removeObject(forKey: "last." + id)
             queued.removeValue(forKey: id)
             center.removeDeliveredNotifications(withIdentifiers: ["turn." + id, "test." + id])
         }
-        unread.formIntersection(ids)
+        unread.remove(removed)
         sessions.removeAll { removed.contains($0.id) }
         updateMenu()
         refresh()
@@ -266,39 +266,35 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
                     }
                     return
                 }
-                if self.online && self.sessions == snapshot.threads { return }
-                if !self.online { self.online = true }
-                if self.sessions != snapshot.threads { self.sessions = snapshot.threads }
-                self.testIfRequested()
-                for session in snapshot.threads where session.state != "unknown" {
-                    let key = "last." + session.id
-                    let previous = defaults.string(forKey: key)
-                    let current = session.last?.id ?? ""
-                    if previous == current || (current.isEmpty && previous != nil) { continue }
-                    defaults.set(current, forKey: key)
-                    guard previous != nil, session.last != nil else { continue }
-                    self.unread.insert(session.id)
-                    if self.permitted { self.send(session) }
-                    else { self.queued[session.id] = session }
-                }
-                self.updateMenu()
+                self.receive(snapshot)
             }
         }.resume()
+    }
+
+    func receive(_ snapshot: Snapshot) {
+        if online && sessions == snapshot.threads { return }
+        if !online { online = true }
+        if sessions != snapshot.threads { sessions = snapshot.threads }
+        testIfRequested()
+        for session in snapshot.threads where session.state != "unknown" {
+            // Record the badge even when macOS alerts are disabled.
+            guard unread.observe(id: session.id, lastTurnID: session.last?.id) else { continue }
+            if permitted { send(session) }
+            else { queued[session.id] = session }
+        }
+        updateMenu()
     }
 
     func updateMenu() {
         if panel.isVisible {
             DispatchQueue.main.async { [weak self] in self?.panel.resizeToFit() }
         }
-        let button = statusItem.button
-        let icon = !online ? "wifi.slash" : !unread.isEmpty ? "bell.badge.fill" :
-            running > 0 ? "waveform" : "moon.zzz"
-        button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Temple Threads")
-        button?.imagePosition = .imageLeading
-        button?.title = online ? " \(running)/\(sessions.count)" : " –"
-        button?.toolTip = online ? "\(running) running · \(unread.count) unread" : "Reconnecting"
-        let stored = unread.sorted()
-        if defaults.stringArray(forKey: "unread") != stored { defaults.set(stored, forKey: "unread") }
+        guard let button = statusItem.button else { return }
+        let status = online ? "\(running) running" : "Reconnecting"
+        button.title = online ? " \(running)/\(sessions.count)" : " –"
+        mark.update(button, unread: !unread.ids.isEmpty)
+        button.toolTip = "\(status) · \(unread.ids.count) unread"
+        button.setAccessibilityLabel("Temple Threads, \(status), \(unread.ids.count) unread")
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -319,13 +315,17 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         guard let url = threadURL(id) else { return }
         panel.dismiss()
         if NSWorkspace.shared.open(url) {
-            unread.remove(id)
-            queued.removeValue(forKey: id)
-            center.removeDeliveredNotifications(withIdentifiers: ["turn." + id, "test." + id])
-            updateMenu()
+            markRead(id)
         } else {
             errorMessage = "Could not open Codex."
         }
+    }
+
+    func markRead(_ id: String) {
+        unread.markRead(id)
+        queued.removeValue(forKey: id)
+        center.removeDeliveredNotifications(withIdentifiers: ["turn." + id, "test." + id])
+        updateMenu()
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -431,29 +431,48 @@ struct Panel: View {
 
     func row(_ session: Session) -> some View {
         let active = model.online && session.state == "running"
-        let unread = model.unread.contains(session.id)
-        return Button { model.open(session.id) } label: {
-            HStack(spacing: 8) {
-                Circle().fill(unread ? accent : ink.opacity(0.22)).frame(width: 6, height: 6)
-                Text(session.title).fontWeight(.medium).lineLimit(1)
-                Spacer()
-                if active {
-                    if let started = session.started {
-                        Text(Date(timeIntervalSince1970: started), style: .timer)
-                            .font(theme.code(13)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
-                            .multilineTextAlignment(.trailing).frame(width: min(115, CGFloat(theme.values.codeSize) * 6))
-                    }
-                    RunningIndicator(color: theme.accent).frame(width: 13, height: 13).accessibilityLabel("Running")
-                } else {
-                    Text(!model.online || session.state == "unknown" ? "Unknown" :
-                            unread ? session.last?.label ?? "Idle" : "Idle")
-                        .font(theme.ui(11.5)).foregroundStyle(unread ? accent : ink.opacity(0.73))
+        let unread = model.unread.ids.contains(session.id)
+        return HStack(spacing: 0) {
+            if unread {
+                Button { model.markRead(session.id) } label: {
+                    UnreadDot().frame(width: 25, height: 35).contentShape(Rectangle())
                 }
+                .accessibilityLabel("Mark \(session.title) as read")
+                .help("Mark as read")
             }
-            .padding(.horizontal, 9).frame(height: 35)
-            .background(hovering == session.id ? ink.opacity(0.16) : ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
-        }.onHover { inside in hovering = inside ? session.id : nil }
+            Button { model.open(session.id) } label: {
+                HStack(spacing: 8) {
+                    if !unread {
+                        Circle().fill(ink.opacity(0.22)).frame(width: 6, height: 6)
+                            .frame(width: 8).accessibilityHidden(true)
+                    }
+                    Text(session.title).fontWeight(.medium).lineLimit(1)
+                    Spacer()
+                    if active {
+                        if let started = session.started {
+                            Text(Date(timeIntervalSince1970: started), style: .timer)
+                                .font(theme.code(13)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
+                                .multilineTextAlignment(.trailing).frame(width: min(115, CGFloat(theme.values.codeSize) * 6))
+                        }
+                        RunningIndicator(color: theme.accent).frame(width: 13, height: 13).accessibilityLabel("Running")
+                    } else {
+                        Text(!model.online || session.state == "unknown" ? "Unknown" :
+                                unread ? session.last?.label ?? "Idle" : "Idle")
+                            .font(theme.ui(11.5)).foregroundStyle(unread ? accent : ink.opacity(0.73))
+                    }
+                }
+                .padding(.leading, unread ? 0 : 9).padding(.trailing, 9).frame(height: 35)
+                .contentShape(Rectangle())
+            }
+            .accessibilityValue(unread ? "Unread" : "")
+        }
+        .background(hovering == session.id ? ink.opacity(0.16) : ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .onHover { inside in hovering = inside ? session.id : nil }
+        .contextMenu {
+            if unread {
+                Button("Mark as read", systemImage: "checkmark") { model.markRead(session.id) }
+            }
+        }
     }
 }
 

@@ -34,9 +34,17 @@ The installer builds the app on your Mac, puts it in `~/Applications`, and start
 
 1. Click **0/0** in the menu bar and choose **Add side chats…**
 2. Expand a main thread, check the side chats you care about, and click **Save changes**.
-3. Allow notifications, then use **Test alert** to try the round trip back to Codex.
+3. If you want macOS alerts, allow notifications and use **Test alert** to try the round trip back to Codex.
 
 Your watch list starts empty. Adding a chat sets a baseline so you won’t get a backlog of old alerts.
+
+## Unread results
+
+<p align="center"><img src="docs/images/unread.png" width="429" alt="A red dot on the menu bar icon and beside Review discount stacking. One other chat is still running. System notifications are off."></p>
+
+**Keep notifications off and still see what finished.** A red dot appears on the menu bar icon and next to each side chat with a new result. In the picker, a collapsed main thread shows a dot if any of its side chats has an unread result.
+
+Opening the menu leaves the dots in place. Open a side chat from the menu or a notification to clear its dot. Already saw the result in Codex? Click the red dot beside the chat, or right-click the row and choose **Mark as read**. The menu bar dot stays until you’ve cleared every unread result, even across restarts.
 
 ## Find a side chat
 

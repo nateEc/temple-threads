@@ -122,6 +122,7 @@ struct ChatGroup: Identifiable {
 
 struct SideChatPicker: View {
     @Environment(\.threadTheme) private var theme
+    @Environment(UnreadState.self) private var unread
     let onSave: ([SideChat], [SideChat]) -> Void
     let close: () -> Void
     @State private var choices: [Candidate] = []
@@ -309,6 +310,8 @@ struct SideChatPicker: View {
 
     private func choiceRow(_ item: Candidate, showParent: Bool, last: Bool = false) -> some View {
         let checked = selected.contains(item.id)
+        let isUnread = unread.ids.contains(item.id)
+        let details = isUnread ? "Unread\n" + item.details : item.details
         let binding = Binding<Bool>(get: { selected.contains(item.id) }, set: { value in
             if value { selected.insert(item.id) }
             else { selected.remove(item.id) }
@@ -323,10 +326,13 @@ struct SideChatPicker: View {
                 HStack(spacing: 12) {
                     CheckBox(checked: checked)
                     VStack(alignment: .leading, spacing: 4) {
-                        MatchTitle(text: item.chat.title, term: term)
-                            .font(theme.body)
-                            .foregroundStyle(checked ? theme.strong : theme.ink)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            MatchTitle(text: item.chat.title, term: term)
+                                .font(theme.body)
+                                .foregroundStyle(checked ? theme.strong : theme.ink)
+                                .lineLimit(1)
+                            if isUnread { UnreadDot() }
+                        }
                         if showParent {
                             HStack(spacing: 5) {
                                 Image(systemName: "arrow.turn.down.right")
@@ -360,14 +366,15 @@ struct SideChatPicker: View {
         }
         .buttonStyle(PickerRowStyle(leading: showParent ? 0 : 58))
         .accessibilityRepresentation {
-            Toggle(isOn: binding) { Text(item.details) }
+            Toggle(isOn: binding) { Text(details) }
         }
-        .help(item.details)
+        .help(details)
     }
 
     private func groupHeader(_ group: ChatGroup, isOpen: Bool) -> some View {
         let count = group.chats.count
         let marked = group.chats.count { selected.contains($0.id) }
+        let hasUnread = !isOpen && !unread.ids.isEmpty && group.chats.contains { unread.ids.contains($0.id) }
         let quantity = term.isEmpty
             ? (count == 1 ? "1 chat" : "\(count) chats")
             : (count == 1 ? "1 match" : "\(count) matches")
@@ -387,6 +394,7 @@ struct SideChatPicker: View {
                     .frame(width: 20).padding(.leading, 12).padding(.trailing, 11)
                 MatchTitle(text: group.title, term: term)
                     .font(theme.thread).foregroundStyle(theme.strong).lineLimit(1)
+                if hasUnread { UnreadDot().padding(.leading, 6) }
                 Spacer(minLength: 10)
                 if marked > 0 {
                     HStack(spacing: 4) {
@@ -410,7 +418,7 @@ struct SideChatPicker: View {
         }
         .buttonStyle(PickerRowStyle())
         .accessibilityLabel("\(group.title), \(quantity), \(marked) selected, last active \(activity)")
-        .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+        .accessibilityValue(isOpen ? "Expanded" : (hasUnread ? "Collapsed, unread side chats" : "Collapsed"))
         .help(group.title + "\n" + group.id)
     }
 
