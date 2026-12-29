@@ -1,0 +1,97 @@
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/cover.webp">
+  <img src="docs/images/temple-threads.webp" width="100%" alt="Temple Threads for macOS. Five Codex side chats are grouped under Checkout redesign and Search performance. The running count drops from three to one as work finishes.">
+</picture>
+
+<p align="center">
+  <strong>Close the side chat. Get a notification when Codex finishes. Click to jump back in.</strong>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> &nbsp; · &nbsp;
+  <a href="#find-a-side-chat">Find a side chat</a> &nbsp; · &nbsp;
+  <a href="#dashboard">Dashboard</a> &nbsp; · &nbsp;
+  <a href="#privacy">Privacy</a> &nbsp; · &nbsp;
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+You have Codex fixing a checkout bug, testing Apple Pay, and profiling a slow query. You close the side chats to focus. Ten minutes later, you're opening them one by one to see which results are ready.
+
+**Temple Threads** puts that answer in your Mac’s menu bar. `3/5` means three of your five watched chats are running. Open the menu to see their timers, grouped by main thread. When a turn ends, the notification takes you straight to the conversation that needs you.
+
+## Install
+
+You'll need **macOS 15 or later**, Codex desktop with local side chats, and Apple’s Xcode Command Line Tools. If you need the tools, run `xcode-select --install` first.
+
+```sh
+git clone https://github.com/nateEc/temple-threads.git
+cd temple-threads
+make install
+```
+
+The installer builds the app on your Mac, puts it in `~/Applications`, and starts the menu bar app and local dashboard at login. It runs under your account without `sudo`.
+
+1. Click **0/0** in the menu bar and choose **Add side chats…**
+2. Expand a main thread, check the side chats you care about, and click **Save changes**.
+3. Allow notifications, then use **Test alert** to try the round trip back to Codex.
+
+Your watch list starts empty. Adding a chat sets a baseline so you won’t get a backlog of old alerts.
+
+## Find a side chat
+
+![The native side chat picker with Checkout redesign expanded, creation dates and recent activity in separate columns, and one pending addition](docs/images/side-chats.png)
+
+**Already closed the chat?** If Codex still has it in local history, you can find it here. Search by title, creation date, ID, or a pasted `codex://threads/…` link. A main thread link reveals its side chats. A side chat link goes straight to the matching row.
+
+**Two chats with the same name?** Compare the creation date with the last activity column. Hover for the full timestamps and thread ID.
+
+| In the picker | Shortcut |
+| --- | --- |
+| Focus search | ⌘ F |
+| Switch between All threads and Selected | ⌘ 1 / ⌘ 2 |
+| Clear a search | Esc |
+| Save the watch list | ⌘ S |
+| Close without saving | ⌘ W |
+
+## Dashboard
+
+![Local Codex session dashboard showing three running side chats across two main threads](docs/images/dashboard.png)
+
+Choose **Dashboard** or open [127.0.0.1:8764](http://127.0.0.1:8764/) on the same Mac. Leave it on a second display and click any title to open that thread in Codex. You can close the browser and still get notifications.
+
+The app checks every three seconds. It remembers the latest finished turn ID in each watched chat, so it can catch a short turn even if it starts and finishes between checks. If several turns finish in one interval, only the latest is reported. A turn can complete, fail, or be interrupted.
+
+*All screenshots and the animation use sample conversations rendered by the app.*
+
+## Privacy
+
+- **Read-only access to Codex.** The picker reads thread names, relationships, and dates from `~/.codex/state_5.sqlite`. The dashboard reads turn metadata from `~/.codex/thread_history_1.sqlite`. Neither component writes to Codex.
+- **Stored locally.** The watch list lives in `~/Library/Application Support/Temple Threads/tracked.json`. macOS preferences hold the unread state and last seen turn IDs. No analytics, account setup, or API key.
+- **Visible locally.** The dashboard listens only on `127.0.0.1:8764`. Other software on the same Mac can read its status endpoint. Chat titles can include prompt text and may appear in notifications. Hide notification previews before screen sharing.
+
+## Maintenance
+
+| Task | From the repository |
+| --- | --- |
+| Update and keep your watch list | `git pull --ff-only && make install` |
+| Build the app without installing | `make build` |
+| Run the tests | `make test` |
+| Remove the app and both login agents | `make uninstall` |
+
+Uninstall keeps your watch list and preferences. **Quit** exits the menu bar app until you reopen it or sign in again. The dashboard has its own login agent.
+
+<details>
+<summary><strong>Troubleshooting</strong></summary>
+
+- **Reconnecting** — Check that port 8764 is free before installing. If the local dashboard does not open, rerun `make install` from a Terminal in your Mac login session.
+- **Missing chats or stale status** — Only locally recorded side chats are supported. An unexpected Codex exit can leave the last turn marked as running. Codex can also change its internal database schema between versions.
+- **No notification** — Check System Settings → Notifications → Temple Threads and Focus settings. Run **Test alert** with at least one chat selected.
+- **A link won’t open** — Make sure the Codex desktop app is installed and handles `codex://` links.
+
+</details>
+
+## Contributing
+
+[Report a bug](https://github.com/nateEc/temple-threads/issues/new) with your macOS and Codex versions and the steps to reproduce it. Please remove private titles and IDs from screenshots. Keep session databases and watch lists off GitHub.
+
+[MIT](LICENSE) · Independent community project. Unaffiliated with OpenAI.

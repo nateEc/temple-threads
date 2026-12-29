@@ -1,0 +1,97 @@
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/cover.webp">
+  <img src="docs/images/temple-threads.webp" width="100%" alt="Temple Threads 菜单栏演示，5 个侧聊属于两个主会话，运行数量从 3 个降到 1 个。">
+</picture>
+
+<p align="center">
+  <strong>关掉 Codex 侧聊窗口，完成时收到通知，点一下就能回到原会话。</strong>
+</p>
+
+<p align="center">
+  <a href="#安装">安装</a> &nbsp; · &nbsp;
+  <a href="#找回侧聊">找回侧聊</a> &nbsp; · &nbsp;
+  <a href="#本地看板">本地看板</a> &nbsp; · &nbsp;
+  <a href="#隐私">隐私</a> &nbsp; · &nbsp;
+  <a href="README.md">English</a>
+</p>
+
+你让 Codex 同时修复结账页面闪烁、测试 Apple Pay、排查慢查询。关掉侧聊窗口后，想知道哪件事做完了，又得逐个打开看一遍。
+
+**Temple Threads** 把这些状态放进 Mac 菜单栏。看到 `3/5`，就知道关注的 5 个侧聊里还有 3 个在跑。点开可以按主会话查看进度和计时。一轮任务结束时，点击 macOS 通知就能回到对应的侧聊。
+
+## 安装
+
+需要 **macOS 15 或更新版本**、有本地侧聊记录的 Codex 桌面版和 Xcode Command Line Tools。缺少命令行工具时，先运行 `xcode-select --install`。
+
+```sh
+git clone https://github.com/nateEc/temple-threads.git
+cd temple-threads
+make install
+```
+
+安装脚本在本机编译应用，放入 `~/Applications`，并让菜单栏应用和本地看板随当前用户登录自动启动。无需 `sudo`。
+
+1. 点击菜单栏里的 **0/0**，选择 **Add side chats…**。
+2. 展开主会话，勾选想关注的侧聊，点击 **Save changes**。
+3. 允许通知，点击 **Test alert**，试试能否从通知跳回 Codex。
+
+首次安装时，关注列表为空。新加入的侧聊会从当前状态开始记录，不会补发之前的完成通知。
+
+## 找回侧聊
+
+![展开主会话后，分支线连接所属侧聊，创建日期与最近活动分列显示，底部标明待保存的变动](docs/images/side-chats.png)
+
+**关掉的侧聊也能找到。** 只要 Codex 本地历史里还有记录，就能按标题、创建日期、ID 或 `codex://threads/…` 链接搜索。粘贴主会话链接会展开所属侧聊，粘贴侧聊链接可以精确定位。
+
+**遇到同名会话时**，对照创建日期和最近活动时间。悬停还能看到完整时间和会话 ID。
+
+| 选择窗口中的操作 | 快捷键 |
+| --- | --- |
+| 聚焦搜索框 | ⌘ F |
+| 切换全部主会话与已选侧聊 | ⌘ 1 / ⌘ 2 |
+| 清空搜索 | Esc |
+| 保存关注列表 | ⌘ S |
+| 关闭窗口并放弃未保存的改动 | ⌘ W |
+
+## 本地看板
+
+![本地看板按两个主会话分组，5 个侧聊中有 3 个正在运行](docs/images/dashboard.png)
+
+点 **Dashboard**，或在同一台 Mac 上打开 [127.0.0.1:8764](http://127.0.0.1:8764/)。看板适合放在副屏上，点击标题即可打开对应会话。关掉浏览器后仍能收到菜单栏应用发出的通知。
+
+应用每 3 秒检查一次，记录每个侧聊最近结束的一轮任务 ID。两次检查之间开始又结束的短任务也能被发现。如果同一侧聊在这段时间内结束了多轮，只报告最近一轮的结果，包括完成、失败或中断。
+
+*截图和动图均使用示例会话，由应用的实际界面渲染。*
+
+## 隐私
+
+- **只读访问 Codex。** 选择器从 `~/.codex/state_5.sqlite` 读取会话名称、归属和时间。看板从 `~/.codex/thread_history_1.sqlite` 读取任务状态等元数据。两者都不会写入 Codex 数据库。
+- **本机存储。** 关注列表保存在 `~/Library/Application Support/Temple Threads/tracked.json`。未读状态和上次检查到的任务 ID 存在 macOS 偏好设置中。无分析埋点，无需注册或 API 密钥。
+- **本机可见。** 看板只监听 `127.0.0.1:8764`。同一台 Mac 上的其他程序也能读取状态接口。会话标题可能包含提示词内容并出现在系统通知中，共享屏幕前可隐藏通知预览。
+
+## 维护
+
+| 操作 | 在仓库目录执行 |
+| --- | --- |
+| 更新并保留关注列表 | `git pull --ff-only && make install` |
+| 只编译，不安装 | `make build` |
+| 运行测试 | `make test` |
+| 卸载应用和两个登录启动项 | `make uninstall` |
+
+卸载会保留关注列表和偏好设置。点击 **Quit** 会退出菜单栏应用，下次手动打开或登录时恢复。本地看板由独立的登录启动项管理。
+
+<details>
+<summary><strong>常见问题</strong></summary>
+
+- **一直显示 Reconnecting** — 检查端口 8764 是否被其他程序占用。若无法打开本地看板，请在当前 Mac 用户的终端中重新执行 `make install`。
+- **侧聊缺失或状态滞后** — 仅支持本机有记录的侧聊。Codex 异常退出后，最后一轮可能仍显示运行中。Codex 更新也可能改变内部数据库结构。
+- **收不到通知** — 查看系统设置 → 通知 → Temple Threads 以及专注模式设置。至少选中一个侧聊后，再试 **Test alert**。
+- **链接无法打开** — 确认已安装 Codex 桌面版，并能打开 `codex://` 链接。
+
+</details>
+
+## 参与改进
+
+[提交问题](https://github.com/nateEc/temple-threads/issues/new) 时请附上 macOS 和 Codex 版本以及复现步骤。请先遮挡截图中的私人标题和 ID，避免上传会话数据库或关注列表。
+
+[MIT 许可证](LICENSE) · 独立社区项目，与 OpenAI 无隶属关系。
