@@ -191,7 +191,7 @@ class DashboardTests(unittest.TestCase):
         response.send_header.assert_any_call("Cache-Control", "no-store")
         data = json.loads(response.wfile.getvalue())
         self.assertEqual(data["threads"][0]["id"], self.chat["id"])
-        self.assertEqual((data["service"], data["version"]), ("temple-threads", "1.3.2"))
+        self.assertEqual((data["service"], data["version"]), ("temple-threads", "1.3.3"))
 
     def test_health_identifies_the_running_server_without_data_files(self):
         serve.TRACKED.unlink()
@@ -200,14 +200,14 @@ class DashboardTests(unittest.TestCase):
         response = self.request(path="/health")
         response.send_response.assert_called_once_with(200)
         self.assertEqual(json.loads(response.wfile.getvalue()),
-                         dict(service="temple-threads", version="1.3.2", pid=os.getpid()))
+                         dict(service="temple-threads", version="1.3.3", pid=os.getpid()))
 
     def assert_status_error(self, code):
         response = self.request()
         response.send_response.assert_called_once_with(503)
         response.send_header.assert_any_call("Cache-Control", "no-store")
         self.assertEqual(json.loads(response.wfile.getvalue()),
-                         dict(service="temple-threads", version="1.3.2", error=code))
+                         dict(service="temple-threads", version="1.3.3", error=code))
 
     def test_broken_watch_list_returns_a_specific_error(self):
         serve.TRACKED.write_text("{")

@@ -13,6 +13,8 @@ test:
 	build/UnreadStateTests
 	xcrun --sdk macosx swiftc WatchList.swift tests/WatchListTests.swift -o build/WatchListTests
 	build/WatchListTests
+	xcrun --sdk macosx swiftc MenuWindow.swift tests/MenuWindowTests.swift -o build/MenuWindowTests
+	build/MenuWindowTests
 
 install:
 	./scripts/install.sh

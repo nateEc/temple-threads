@@ -54,7 +54,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     private var themeObserver: AnyCancellable?
     private var selectionRevision = 0
     private var fetching = false
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.2"
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.3"
     private let client = URLSession(configuration: .ephemeral)
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -96,7 +96,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         statusItem.button?.target = self
         statusItem.button?.action = #selector(toggle)
         statusItem.button?.sendAction(on: .leftMouseDown)
-        NotificationCenter.default.addObserver(self, selector: #selector(hideMenu),
+        NotificationCenter.default.addObserver(self, selector: #selector(screenParametersChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         updateMenu()
         permissions(request: true)
@@ -148,7 +148,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     }
 
     @objc func manageAppearance() {
-        panel.dismiss()
+        panel.dismissIfUnpinned()
         appearance.reloadFonts()
         appearance.refresh(force: true)
         if let settings, settings.isVisible {
@@ -179,7 +179,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     }
 
     func manageChats() {
-        panel.dismiss()
+        panel.dismissIfUnpinned()
         if let picker, picker.isVisible {
             NSApp.activate(ignoringOtherApps: true)
             picker.makeKeyAndOrderFront(nil)
@@ -338,18 +338,34 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         return false
     }
 
-    @objc func hideMenu() { panel.dismiss() }
+    @objc private func screenParametersChanged() {
+        guard panel.isVisible else { return }
+        guard panel.isPinned else { panel.dismiss(); return }
+        // Re-anchor after AppKit has moved the status item, without stealing keyboard focus.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panel.isVisible, self.panel.isPinned else { return }
+            self.showMenu(takeFocus: false)
+        }
+    }
 
     @objc func toggle() {
         if panel.isVisible { panel.dismiss(); return }
         permissions()
+        showMenu(takeFocus: true)
+    }
+
+    private func showMenu(takeFocus: Bool) {
         guard let button = statusItem.button else { return }
-        panel.present(at: button, model: self)
+        panel.present(at: button, takeFocus: takeFocus) { height in
+            Themed(store: self.appearance) {
+                Panel(model: self, window: self.panel, maxListHeight: height)
+            }
+        }
     }
 
     func open(_ id: String) {
         guard let url = threadURL(id) else { return }
-        panel.dismiss()
+        panel.dismissIfUnpinned()
         if NSWorkspace.shared.open(url) {
             markRead(id)
         } else {
@@ -383,6 +399,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
 
 struct Panel: View {
     @ObservedObject var model: Monitor
+    @ObservedObject var window: MenuWindow
     let maxListHeight: CGFloat
     @Environment(\.threadTheme) private var theme
     private var ink: Color { theme.ink }
@@ -401,6 +418,24 @@ struct Panel: View {
                 Spacer()
                 Text(model.online ? "\(model.running) running" : model.issue == .starting ? "Connecting…" : "Reconnecting…")
                     .foregroundStyle(accent).fontWeight(.medium)
+                HStack(spacing: 3) {
+                    Button(action: window.togglePin) {
+                        Image(systemName: window.isPinned ? "pin.fill" : "pin")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(window.isPinned ? accent : theme.muted)
+                            .frame(width: 26, height: 26)
+                            .background(accent.opacity(window.isPinned ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(window.isPinned ? "Unpin menu" : "Pin menu")
+                    .help(window.isPinned ? "Unpin menu to close it when you click outside" : "Pin menu to keep it open")
+                    Button(action: window.dismiss) {
+                        Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(theme.muted).frame(width: 24, height: 26).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Close menu")
+                    .help("Close menu (Esc)")
+                }
             }.lineLimit(1).minimumScaleFactor(0.7)
             HStack {
                 Button { model.manageChats() } label: {
@@ -428,7 +463,7 @@ struct Panel: View {
             if let error = model.errorMessage { Text(error).font(theme.ui(11.5)).foregroundStyle(.orange) }
             Divider()
             HStack(spacing: 16) {
-                Button("Dashboard") { model.hideMenu(); NSWorkspace.shared.open(dashboard) }
+                Button("Dashboard") { window.dismissIfUnpinned(); NSWorkspace.shared.open(dashboard) }
                 if model.permitted {
                     Button("Test alert") {
                         if let session = model.sessions.first { model.send(session, test: true) }

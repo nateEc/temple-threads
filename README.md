@@ -39,6 +39,12 @@ The installer builds the app on your Mac, puts it in `~/Applications`, and start
 
 Your watch list starts empty. Adding an existing chat won’t trigger alerts for past results. The installer verifies that both processes are running and that the dashboard on port 8764 belongs to this installation. If startup fails during an upgrade, it restores the previous installation.
 
+## Keep the menu open
+
+Click the **pin** next to the running count to keep the menu visible while you work in another app or open a thread. A filled pin means it’s on. Click it again to bring back automatic dismissal when you click outside.
+
+Use **×** or the menu bar icon to hide the panel without stopping monitoring. **Esc** also works when the panel has keyboard focus. Temple Threads remembers your pin setting across restarts.
+
 ## Auto Watch
 
 **Auto Watch starts with the first side chat.** After you first launch v1.3.1, every main thread you create defaults to **New**. The app picks up side chats you start directly under it, even those you created while the app was closed.
