@@ -51,13 +51,9 @@ Use **×** or the menu bar icon to hide the panel without stopping monitoring. *
 
 **A side chat can have side chats of its own.** In v1.4 the menu, picker and dashboard keep the whole branch under its original main thread.
 
-```text
-▾ Checkout                     2 running
-  ▾ Review discounts             00:08:21
-    ├─ Check coupon stacking     00:03:09
-    └─ Check refunds                 Idle
-  ▸ Test Apple Pay                2 chats
-```
+<p align="center"><img src="docs/images/nested-chats.png" width="465" alt="The Temple Threads menu with Checkout redesign and Search performance as group headings. Branch lines connect each task to its parent. Test Apple Pay is folded with two chats and an unread result."></p>
+
+Main threads have the largest headings. Follow the lines from each side chat to its parent, even when several branches are open.
 
 Click an arrow to fold a branch. Its running count and unread dot stay visible. Each view remembers its own folds. In the menu and dashboard, click a title to open that exact thread. Hover for the full path.
 

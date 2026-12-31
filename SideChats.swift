@@ -60,7 +60,6 @@ struct PickerTree {
     let items: [String: Candidate]
     let activity: [String: String]
     let branches: Set<String>
-    let lastChildren: Set<String>
 
     init(_ choices: [Candidate], term: String = "", selected: Set<String>? = nil) {
         let matches = choices.filter {
@@ -70,11 +69,6 @@ struct PickerTree {
         tree = ThreadTree(matches.map(\.chat))
         let rows = tree.rows()
         branches = Set(rows.lazy.filter(\.hasChildren).map(\.id))
-        var last: [String: String] = [:]
-        for row in rows {
-            if let parent = row.path.last { last[parent.id] = row.id }
-        }
-        lastChildren = Set(last.values)
         // Catalog order is most recently active first, including nested results.
         var latest: [String: String] = [:]
         for item in matches where latest[item.chat.root.id] == nil {
@@ -362,11 +356,11 @@ struct SideChatPicker: View {
         }
     }
 
-    @ViewBuilder private func branch(_ row: ThreadRow, last: Bool, open: Bool) -> some View {
+    @ViewBuilder private func branch(_ row: ThreadRow, open: Bool) -> some View {
         if row.hasChildren {
             Button { toggle(row.id, open: open) } label: {
                 DisclosureArrow(expanded: open)
-                    .frame(width: 32, height: 36)
+                    .frame(width: ThreadGuides.controlWidth, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PickerRowStyle())
@@ -374,23 +368,21 @@ struct SideChatPicker: View {
             .accessibilityValue(row.descendants.count == 1 ? "1 nested side chat" : "\(row.descendants.count) nested side chats")
             .help(open ? "Collapse branch" : "Expand branch")
         } else {
-            BranchLine(last: last, checked: selected.contains(row.id))
-                .frame(width: 32, height: 44)
-                .accessibilityHidden(true)
+            Color.clear.frame(width: ThreadGuides.controlWidth, height: 1)
         }
     }
 
-    private func choiceRow(_ row: ThreadRow, item: Candidate?, last: Bool, open: Bool) -> some View {
+    private func choiceRow(_ row: ThreadRow, item: Candidate?, open: Bool) -> some View {
         let checked = selected.contains(row.id)
         let isUnread = unread.ids.contains(row.id)
         let hiddenUnread = !open && row.descendants.contains { unread.ids.contains($0) }
         let path = row.path.map(\.title).joined(separator: " › ")
         let details = (isUnread ? "Unread\n" : "") + (item?.details ?? "\(row.title)\n\(path)\n\(row.id)")
         let showRule = !trackedOnly && catalog.branches.contains(row.id)
-        let depth = min(3, max(0, row.depth - 1))
-        let inset: CGFloat = (compact ? 6 : 26) + CGFloat(depth) * (compact ? 12 : 18)
+        let guides = ThreadGuides(row: row, open: open, step: compact ? 18 : 25)
+        let height: CGFloat = showRule || guides.compressed ? max(48, 43 * theme.textScale) : (row.depth > 1 ? 40 : 44)
         return HStack(spacing: 0) {
-            branch(row, last: last, open: open).padding(.leading, inset)
+            branch(row, open: open)
             Button {
                 if let item {
                     draft.select(item, checked: !checked, original: original, choices: choices)
@@ -408,10 +400,11 @@ struct SideChatPicker: View {
                     if isUnread { Color.clear.frame(width: 8, height: 8) }
                     VStack(alignment: .leading, spacing: 2) {
                         MatchTitle(text: row.title, term: term)
-                            .font(theme.body)
-                            .foregroundStyle(item == nil ? theme.muted : checked ? theme.strong : theme.ink)
+                            .font(theme.threadTitle(depth: row.depth))
+                            .foregroundStyle(item == nil ? theme.muted : row.depth > 1 ?
+                                             (checked ? theme.ink : theme.muted) : (checked ? theme.strong : theme.ink))
                             .lineLimit(1)
-                        if row.depth > 4 {
+                        if guides.compressed {
                             Text(path).font(theme.caption).foregroundStyle(theme.muted)
                                 .lineLimit(1).truncationMode(.head)
                         } else if showRule, let item, !item.created.isEmpty {
@@ -431,7 +424,7 @@ struct SideChatPicker: View {
                     HStack(spacing: 0) {
                         if showRule {
                             Color.clear.frame(width: theme.watchWidth, height: 1)
-                        } else if let item, !item.created.isEmpty, !compact || depth < 2 {
+                        } else if let item, !item.created.isEmpty, !compact || row.depth < 3 {
                             Text(compact ? item.created : "Created \(item.created)")
                                 .lineLimit(1).minimumScaleFactor(0.75)
                         }
@@ -440,10 +433,10 @@ struct SideChatPicker: View {
                     .font(theme.caption).monospacedDigit().foregroundStyle(theme.muted).layoutPriority(1)
                 }
                 .padding(.horizontal, 12)
-                .frame(height: 44)
+                .frame(height: height)
                 .background {
-                    if checked {
-                        RoundedRectangle(cornerRadius: 9).fill(theme.accent.opacity(0.072)).padding(.vertical, 2)
+                    if checked && row.depth == 1 {
+                        RoundedRectangle(cornerRadius: 8).fill(theme.accent.opacity(0.06)).padding(.vertical, 2)
                     }
                 }
                 .contentShape(Rectangle())
@@ -472,6 +465,8 @@ struct SideChatPicker: View {
                 }
             }
         }
+        .padding(.leading, guides.indent)
+        .background(guides)
     }
 
     private func activityLabel(_ value: String) -> some View {
@@ -488,7 +483,7 @@ struct SideChatPicker: View {
             : (count == 1 ? "1 match" : "\(count) matches")
         return Button { toggle(group.id, open: isOpen) } label: {
             HStack(spacing: 0) {
-                DisclosureArrow(expanded: isOpen).frame(width: 12).padding(.trailing, 12)
+                DisclosureArrow(expanded: isOpen).frame(width: ThreadGuides.controlWidth)
                 if !compact {
                     Image(systemName: isOpen ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
                         .font(theme.symbol)
@@ -496,7 +491,7 @@ struct SideChatPicker: View {
                         .frame(width: 20).padding(.trailing, 11)
                 }
                 MatchTitle(text: group.title, term: term)
-                    .font(theme.thread).foregroundStyle(theme.strong).lineLimit(1)
+                    .font(theme.threadTitle(depth: 0)).foregroundStyle(theme.strong).lineLimit(1)
                 if hasUnread { UnreadDot().padding(.leading, 6) }
                 Spacer(minLength: 10)
                 HStack(spacing: 4) {
@@ -514,8 +509,9 @@ struct SideChatPicker: View {
                 activityLabel(activity)
             }
             .font(theme.caption).monospacedDigit().foregroundStyle(theme.muted)
-            .frame(height: 49).padding(.horizontal, 12)
+            .frame(height: 51).padding(.trailing, 12)
             .background(theme.ink.opacity(isOpen ? 0.085 : 0), in: RoundedRectangle(cornerRadius: 10))
+            .background(ThreadGuides(row: group, open: isOpen))
             .overlay(alignment: .bottom) {
                 if !isOpen { PickerRule().padding(.leading, compact ? 36 : 67).padding(.trailing, 12) }
             }
@@ -564,7 +560,7 @@ struct SideChatPicker: View {
                         if row.isRoot {
                             groupHeader(row, isOpen: open, activity: view.activity[row.id] ?? "—")
                         } else {
-                            choiceRow(row, item: view.items[row.id], last: view.lastChildren.contains(row.id), open: open)
+                            choiceRow(row, item: view.items[row.id], open: open)
                         }
                     }
                 }
@@ -834,27 +830,67 @@ private struct MatchTitle: View {
     }
 }
 
-private struct BranchLine: View {
-    @Environment(\.threadTheme) private var theme
-    let last, checked: Bool
-
-    var body: some View {
-        Path { p in
-            p.move(to: CGPoint(x: 20, y: 0))
-            p.addLine(to: CGPoint(x: 20, y: last ? 13 : 44))
-            p.move(to: CGPoint(x: 20, y: 13))
-            p.addQuadCurve(to: CGPoint(x: 29, y: 22), control: CGPoint(x: 20, y: 22))
-            p.addLine(to: CGPoint(x: 32, y: 22))
-        }
-        .stroke(theme.ink.opacity(0.27), lineWidth: 1.15)
-        .overlay(alignment: .trailing) {
-            Capsule().fill(checked ? theme.accent : theme.muted)
-                .frame(width: 4, height: 4).offset(x: 2)
+extension ThreadTheme {
+    func threadTitle(depth: Int) -> Font {
+        switch depth {
+        case 0: return ui(16.5, .bold)
+        case 1: return ui(13.75, .semibold)
+        default: return ui(12)
         }
     }
 }
 
-private struct DisclosureArrow: View {
+/// The same columns anchor the chevrons and the rails in both native lists.
+/// Draw only the segments for this row, even in the picker's lazy stack.
+struct ThreadGuides: View {
+    @Environment(\.threadTheme) private var theme
+    let row: ThreadRow
+    let open: Bool
+    var step: CGFloat = 20
+    var unreadMarker = false
+    static let controlWidth: CGFloat = 30
+    static let depthLimit = 4
+    var compressed: Bool { row.depth > Self.depthLimit }
+    var indent: CGFloat { CGFloat(min(row.depth, Self.depthLimit)) * step }
+    // Deeper levels share a rail, so it must also reach any pending ancestor siblings.
+    var continues: Bool {
+        !row.isLastChild || (row.depth >= Self.depthLimit && open && row.hasChildren) ||
+            (row.guideColumns.last ?? -1) >= Self.depthLimit - 1
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let mid = height / 2
+            let center = Self.controlWidth / 2 + 0.5
+            let x = center + indent
+            Path { p in
+                for column in row.guideColumns where column < Self.depthLimit - 1 {
+                    let rail = center + CGFloat(column) * step
+                    p.move(to: CGPoint(x: rail, y: 0))
+                    p.addLine(to: CGPoint(x: rail, y: height))
+                }
+                if !row.isRoot {
+                    let rail = x - step
+                    let end = x + (row.hasChildren || unreadMarker ? -9 : 8)
+                    p.move(to: CGPoint(x: rail, y: 0))
+                    p.addLine(to: CGPoint(x: rail, y: continues ? height : mid - 6))
+                    p.move(to: CGPoint(x: rail, y: mid - 6))
+                    p.addQuadCurve(to: CGPoint(x: rail + 6, y: mid), control: CGPoint(x: rail, y: mid))
+                    p.addLine(to: CGPoint(x: end, y: mid))
+                }
+                if row.hasChildren && open && row.depth < Self.depthLimit {
+                    p.move(to: CGPoint(x: x, y: mid + 10))
+                    p.addLine(to: CGPoint(x: x, y: height))
+                }
+            }
+            .stroke(theme.ink.opacity(0.31), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct DisclosureArrow: View {
     @Environment(\.threadTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let expanded: Bool

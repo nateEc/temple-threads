@@ -24,6 +24,9 @@ struct ThreadRow: Identifiable {
     let id, title: String
     let path: [ThreadRef]
     let descendants: [String]
+    let isLastChild: Bool
+    // Columns that pass through this row to a later sibling of an ancestor.
+    let guideColumns: [Int]
     var depth: Int { path.count }
     var isRoot: Bool { path.isEmpty }
     var hasChildren: Bool { !descendants.isEmpty }
@@ -63,11 +66,14 @@ struct ThreadTree {
             titles[chat.id] = chat.title
             for ancestor in path { descendants[ancestor.id, default: []].append(chat.id) }
         }
+        let ends = Set(children.values.compactMap(\.last))
         var stack: [(String, [ThreadRef])] = roots.reversed().map { ($0, []) }
         var result = [ThreadRow]()
         while let (id, path) = stack.popLast() {
             let title = titles[id] ?? id
-            result.append(ThreadRow(id: id, title: title, path: path, descendants: descendants[id] ?? []))
+            let columns = path.indices.dropFirst().compactMap { ends.contains(path[$0].id) ? nil : $0 - 1 }
+            result.append(ThreadRow(id: id, title: title, path: path, descendants: descendants[id] ?? [],
+                                    isLastChild: ends.contains(id), guideColumns: columns))
             if let branch = children[id] {
                 let next = path + [ThreadRef(id: id, title: title)]
                 for child in branch.reversed() { stack.append((child, next)) }

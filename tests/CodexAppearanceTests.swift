@@ -7,6 +7,7 @@ struct CodexAppearanceTests {
         try verifyThemes()
         try verifyTextZoom()
         try verifyPicker()
+        verifyThreadGuides()
         let input = #"""
         [desktop] # settings
         appearanceTheme = "system"
@@ -70,6 +71,22 @@ struct CodexAppearanceTests {
         precondition(CodexAppearance.parse(unrelated) == nil)
         precondition(CodexAppearance.parse("[desktop]\nappearanceTheme = 'light'") == .init(mode: "light"))
         print("Codex appearance and side chat picker tests passed")
+    }
+
+    @MainActor static func verifyThreadGuides() {
+        let chain = (1...6).map { i in
+            SideChat(id: "\(i)", title: "Chat \(i)", parent: "\(i - 1)", group: "Chat \(i - 1)")
+        }
+        let sibling = SideChat(id: "later", title: "Later", parent: "3", group: "Chat 3")
+        let rows = ThreadTree(chain + [sibling]).rows()
+        let guides = rows.map { ThreadGuides(row: $0, open: true) }
+        precondition(guides.map(\.indent) == [0, 20, 40, 60, 80, 80, 80, 80])
+        precondition(!guides[4].compressed && guides[5].compressed)
+        precondition(guides[6].continues && !guides[7].continues)
+        let last = ThreadTree(chain).rows()
+        precondition(ThreadGuides(row: last[4], open: true).continues)
+        precondition(!ThreadGuides(row: last[4], open: false).continues)
+        precondition(!ThreadGuides(row: last[6], open: true).continues)
     }
 
     static func verifyPicker() throws {

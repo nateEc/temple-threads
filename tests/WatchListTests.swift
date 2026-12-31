@@ -120,6 +120,15 @@ struct WatchListTests {
         precondition(rows[0].descendants == [leaf.id, sibling.id, a.id])
         precondition(rows[1].descendants == [leaf.id] && rows[2].descendants == [leaf.id])
         precondition(rows[3].path == [main, branch, middle])
+        // Continue a rail past a nested branch only when another sibling follows.
+        precondition(!rows[1].isLastChild && rows[2].isLastChild && rows[3].isLastChild)
+        precondition(rows[1].guideColumns.isEmpty && rows[2].guideColumns == [0])
+        precondition(rows[3].guideColumns == [0] && rows[4].guideColumns.isEmpty && rows[4].isLastChild)
+        let filtered = ThreadTree([leaf, a]).rows()
+        precondition(filtered.dropFirst().allSatisfy { $0.isLastChild && $0.guideColumns.isEmpty })
+        let fork = ThreadTree([leaf, old, sibling]).rows()
+        precondition(fork.first(where: { $0.id == leaf.id })?.guideColumns == [0, 1])
+        precondition(fork.first(where: { $0.id == old.id })?.guideColumns == [0])
         precondition(tree.rows(collapsed: [a.id]).map(\.id) == [main.id, a.id, sibling.id])
         precondition(tree.rows(collapsed: [main.id, a.id]).map(\.id) == [main.id])
         var legacyChild = b

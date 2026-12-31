@@ -3,8 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Monitor local Codex sessions by main thread and follow each side chat’s status and elapsed time.">
 <title>Codex Session Dashboard</title>
 <style>
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Temple Threads (by request) · signature: branch lines following the conversation tree */
+/* Hallmark · pre-emit critique: P4 H5 E4 S5 R4 V3 · weakest: V, replaced repeated badges and detached headings with a single connected outline */
 :root {
   color-scheme: dark;
   --ui-font: "Avenir Next", "PingFang SC", system-ui, sans-serif;
@@ -19,17 +22,30 @@
   --edge: #2b5546;
   --group: #103d2d;
   --idle: #204a3b;
-  --active: #354b1e;
   --accent: #e4f222;
   --marker: #628074;
+  --unread: #ff4b51;
+  --strong: color-mix(in srgb, var(--ink) 75%, CanvasText);
+  --branch: color-mix(in srgb, var(--ink) 34%, var(--face));
+  --hover: color-mix(in srgb, var(--ink) 7%, transparent);
+  --gutter: 16px;
+  --toggle: 32px;
+  --step: 32px;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+html, body { overflow-x: clip; }
 body { margin: 0; min-height: 100vh; color: var(--ink); background: var(--paper); }
-main { width: min(1120px, calc(100% - 48px)); margin: clamp(26px, 6vh, 72px) auto 30px; }
+main { width: min(1120px, calc(100% - 48px)); margin: clamp(24px, 6vh, 72px) auto 32px; }
 h1, h2, p { margin: 0; }
+h1, h2 { min-width: 0; text-wrap: balance; overflow-wrap: anywhere; }
 a { color: inherit; text-decoration: none; }
-a:hover { text-decoration: underline; text-underline-offset: 4px; }
+@media (hover: hover) {
+  a:hover { text-decoration: underline; text-underline-offset: 4px; }
+  .fold:hover { background: var(--hover); }
+}
+.fold:active { background: var(--idle); }
+button:disabled { opacity: .55; cursor: not-allowed; }
 a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
 .hero {
   position: relative;
@@ -37,46 +53,53 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: 20px 36px;
-  padding: clamp(23px, 5vw, 49px);
+  padding: clamp(24px, 5vw, 48px);
   border: 1px solid var(--edge);
   border-radius: 22px;
   background: var(--face);
+  color: var(--ink);
 }
-.hero h1 { font-size: clamp(2.07rem, 5vw, 3.8rem); line-height: 1.08; letter-spacing: -.045em; overflow-wrap: anywhere; }
-#check, #diagnosis { margin-top: 15px; color: var(--quiet); font-size: .93rem; line-height: 1.5; }
+.hero h1 { font-size: 2rem; line-height: 1.15; letter-spacing: -.025em; }
+#check, #diagnosis { margin-top: 12px; color: var(--quiet); font-size: .93rem; line-height: 1.5; }
 #diagnosis { color: var(--ink); font-weight: 600; }
 #diagnosis:not([hidden]) + #check { margin-top: 4px; }
 #check time { font-family: var(--code-font); font-size: var(--code-size); font-variant-numeric: tabular-nums; }
 .summary { display: flex; gap: 20px; align-items: center; }
 .counter strong { font: 500 min(10vw, calc(5.4 * var(--code-size)))/.95 var(--code-font); color: var(--accent); }
-.counter small { color: var(--quiet); font-size: .86rem; white-space: nowrap; }
+.counter small { color: var(--quiet); font-size: .86rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .meter { display: grid; grid-template-columns: repeat(2, 24px); max-height: 94px; overflow: hidden; gap: 4px; }
 .meter span { height: 10px; border-radius: 2px; border: 1px solid var(--marker); }
 .meter span[data-state="idle"] { background: var(--marker); border-color: transparent; }
 .meter span[data-state="running"] { background: var(--accent); border-color: transparent; }
 .groups { display: grid; gap: 12px; margin-top: 16px; }
 .group {
-  display: grid;
-  grid-template-columns: minmax(190px, 30%) minmax(0, 1fr);
+  min-width: 0;
   border: 1px solid var(--edge);
-  border-radius: 17px;
+  border-radius: 16px;
   background: var(--face);
+  color: var(--ink);
   overflow: clip;
 }
-.group-header { padding: 17px 22px; background: var(--group); border-right: 1px solid var(--edge); }
-.group-header p, .info { color: var(--quiet); font-size: .86rem; }
-.group h2 { margin: 4px 0 10px; font-size: clamp(1.14rem, 2.3vw, 1.5rem); line-height: 1.35; letter-spacing: -.02em; overflow-wrap: anywhere; }
-.group-header a::after { content: " ↗"; color: var(--quiet); font-size: .93rem; }
-.group-label { display: flex; align-items: center; gap: 3px; margin-left: -6px; }
-.group.folded { grid-template-columns: minmax(0, 1fr); }
-.group.folded .group-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; border: 0; }
-.group.folded h2 { margin: 0; font-size: 1.14rem; }
-.group.folded .info { margin-left: auto; }
+.group-header, .thread {
+  --indent: 0;
+  --offset: calc(var(--gutter) + var(--step) * var(--indent));
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--toggle) minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  padding-inline: var(--offset) var(--gutter);
+}
+.group-header { background: var(--group); color: var(--ink); min-height: 60px; padding-block: 8px; }
+.group h2 { color: var(--strong); font-size: 1.35rem; line-height: 1.3; font-weight: 700; letter-spacing: -.015em; }
+.info { color: var(--quiet); font-size: max(11px, .875rem); font-variant-numeric: tabular-nums; }
+.info.running { color: var(--accent); }
 .fold {
+  position: relative;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: var(--toggle);
+  height: var(--toggle);
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -84,7 +107,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   color: var(--quiet);
   cursor: pointer;
 }
-.fold:hover { background: var(--idle); color: var(--ink); }
+.fold::after { content: ""; position: absolute; inset: -6px; }
 .fold::before {
   content: "";
   width: 6px;
@@ -100,84 +123,104 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #ff4b51;
-  margin-right: .55em;
+  background: var(--unread);
+  margin-right: 8px;
   vertical-align: .12em;
   box-shadow: 0 0 0 2px var(--face);
 }
-.threads { list-style: none; padding: 5px 20px; margin: 0; }
-.thread {
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 6px;
-  min-height: 50px;
-  padding-inline-start: calc(var(--indent) * min(1.45rem, 3vw));
+.threads { list-style: none; padding: 0 0 4px; margin: 0; }
+.thread { min-height: 48px; }
+.thread.nested { min-height: 44px; }
+.name { min-width: 0; grid-column: 2; padding-block: 8px; line-height: 1.4; }
+.name .info { margin-top: 4px; }
+.lineage { font-size: max(11px, .875rem); color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thread a { font-size: 1.125rem; font-weight: 600; overflow-wrap: anywhere; }
+.thread.nested a { color: var(--quiet); font-size: 1rem; font-weight: 450; }
+.thread.context a { color: var(--quiet); }
+.thread a.unread { color: var(--ink); font-weight: 700; }
+.group a:active { color: var(--accent); }
+/* Each guide spans the entire row, including wrapped titles. Ancestors with
+   later siblings keep a stem through all intervening descendants. */
+.guides {
+  display: flex;
+  position: absolute;
+  inset-block: 0;
+  left: calc(var(--gutter) + var(--toggle) / 2);
+  pointer-events: none;
 }
-.thread:not([hidden]) ~ .thread { border-top: 1px solid var(--edge); }
-.thread.nested .fold[hidden] + .name::before {
+.guides i { position: relative; flex: 0 0 var(--step); width: var(--step); }
+.guides .stem::before, .guides .tee::before, .guides i:last-child::after,
+:is(.group-header, .thread):has(> .fold[aria-expanded="true"])::after {
   content: "";
   position: absolute;
-  width: 10px;
-  height: 11px;
-  top: calc(50% - 11px);
-  left: -19px;
-  border: solid var(--marker);
-  border-width: 0 0 1px 1px;
-  border-radius: 0 0 0 4px;
+  inset-block: 0;
+  left: 0;
+  border-left: 1px solid var(--branch);
+  pointer-events: none;
 }
-.name { position: relative; grid-column: 2; padding: 10px 0; }
-.name .info { margin-top: 3px; }
-.thread a { font-size: 1.07rem; font-weight: 650; overflow-wrap: anywhere; }
-.thread.nested a { font-size: 1rem; font-weight: 550; }
-.thread.context a { color: var(--quiet); font-weight: 500; }
-.thread a::after { content: " ↗"; color: var(--quiet); font-size: .79rem; }
+.guides i:last-child::after {
+  bottom: 50%;
+  width: calc(var(--step) + 12px);
+  border-bottom: 1px solid var(--branch);
+  border-bottom-left-radius: 8px;
+}
+.thread:has(.fold:not([hidden])) .guides i:last-child::after { width: calc(var(--step) - 12px); }
+:is(.group-header, .thread):has(> .fold[aria-expanded="true"])::after {
+  left: calc(var(--offset) + var(--toggle) / 2);
+  top: calc(50% + 12px);
+}
+.thread.capped:has(> .fold[aria-expanded="true"])::after {
+  left: calc(var(--offset) + var(--toggle) / 2 - var(--step));
+  top: 50%;
+}
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
-  border-radius: 20px;
-  background: var(--idle);
-  color: var(--ink);
-  white-space: nowrap;
-  font-size: .86rem;
+  gap: 8px;
+  color: var(--quiet);
+  font-size: max(11px, .875rem);
+  font-variant-numeric: tabular-nums;
 }
-.badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-[data-state="running"] .badge { background: var(--active); color: var(--accent); }
+[data-state="running"] .badge { color: var(--accent); }
 .badge time { font-family: var(--code-font); font-size: var(--code-size); font-variant-numeric: tabular-nums; }
 [data-state="running"] .badge::before {
+  content: "";
   width: 12px;
   height: 12px;
   border: 1.5px solid color-mix(in srgb, currentColor 38%, transparent);
   border-top-color: currentColor;
+  border-radius: 50%;
   background: transparent;
   animation: spin .85s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-footer { margin: 14px 3px 0; color: var(--quiet); font-size: .86rem; line-height: 1.65; }
+footer { margin: 16px 4px 0; color: var(--quiet); font-size: .86rem; line-height: 1.65; }
 @media (max-width: 640px) {
-  main { width: calc(100% - 26px); }
-  .hero { gap: 18px; padding: 22px; }
-  .summary { gap: 10px; }
+  :root { --gutter: 8px; --step: 20px; }
+  main { width: calc(100% - 24px); }
+  .hero { gap: 16px; padding: 20px; }
+  .summary { gap: 12px; }
   .meter { grid-template-columns: repeat(2, 12px); }
   .meter span { height: 6px; }
   .counter small { display: block; margin-top: 4px; }
-  .group { grid-template-columns: minmax(0, 1fr); }
-  .group-header { padding: 14px 16px; border-right: 0; border-bottom: 1px solid var(--edge); }
-  .group h2 { margin: 4px 0; }
-  .threads { padding: 0 14px; }
+  .group-header { grid-template-columns: var(--toggle) minmax(0, 1fr); }
+  .group-header .fold { grid-row: span 2; }
+  .group-header .info { grid-column: 2; }
 }
-@media (max-width: 480px), (min-width: 641px) and (max-width: 850px) {
+@media (max-width: 850px) {
   .badge:has(time:not([hidden])) span { position: absolute; clip-path: inset(50%); }
   .badge time { font-size: min(var(--code-size), 13px); }
 }
 @media (max-width: 480px) {
   .hero { grid-template-columns: minmax(0, 1fr); }
   .counter small { display: inline; }
-  .thread { gap: 3px; }
-  .threads { padding: 0 8px; }
-  .badge { padding: 5px 7px; }
+  .badge { gap: 4px; }
+}
+@media (max-width: 380px) {
+  .thread.nested { grid-template-columns: var(--toggle) minmax(0, 1fr); }
+  .thread.nested .name { padding-bottom: 0; }
+  .thread.nested .badge { grid-column: 2; justify-self: end; padding-bottom: 8px; }
+  .thread.nested .fold { grid-row: span 2; }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-state="running"] .badge::before { animation: none; }
@@ -185,7 +228,7 @@ footer { margin: 14px 3px 0; color: var(--quiet); font-size: .86rem; line-height
 </style>
 <script>
 // The resolved theme comes from the menu bar app. Some preset accents were
-// designed for decoration, so test them against the actual badge fill.
+// designed for decoration, so test them against both row backgrounds.
 function luminance(rgb) {
   const [r, g, b] = rgb.map(channel => {
     const v = channel / 255;
@@ -235,12 +278,11 @@ function syncAppearance(theme) {
   const face = mix(paper, ink, .04);
   const group = mix(paper, ink, .065);
   const idle = mix(paper, ink, .14);
-  const active = mix(paper, accent, .16);
   const colors = {
-    paper, face, group, idle, active,
+    paper, face, group, idle,
     ink: readable(ink, paper, face, group, idle),
     quiet: readable(mix(paper, ink, .82), paper, face, group),
-    accent: readable(accent, face, active),
+    accent: readable(accent, face, group),
     edge: mix(paper, ink, .18), marker: mix(paper, ink, .47)
   };
   for (const [name, color] of Object.entries(colors)) {
@@ -260,7 +302,7 @@ syncAppearance(JSON.parse(document.documentElement.dataset.appearance || 'null')
     </div>
     <div class="summary">
       <div class="counter" role="status" aria-atomic="true">
-        <strong id="running-count">–</strong>
+        <strong id="running-count">…</strong>
         <small>running</small>
       </div>
       <div id="meter" class="meter" aria-hidden="true"></div>
@@ -270,7 +312,7 @@ syncAppearance(JSON.parse(document.documentElement.dataset.appearance || 'null')
   <template id="group">
     <section class="group">
       <header class="group-header">
-        <div class="group-label"><button class="fold" type="button"></button><p>Main thread</p></div>
+        <button class="fold" type="button"></button>
         <h2><a></a></h2>
         <p class="info"></p>
       </header>
@@ -279,14 +321,16 @@ syncAppearance(JSON.parse(document.documentElement.dataset.appearance || 'null')
   </template>
   <template id="thread">
     <li class="thread">
+      <span class="guides" aria-hidden="true"></span>
       <button class="fold" type="button"></button>
       <div class="name"><a></a><p class="info" hidden></p></div>
       <span class="badge"><span></span><time hidden></time></span>
     </li>
   </template>
-  <footer>Checks local sessions every 3 seconds · Mac notifications when a session goes idle · An unexpected Codex exit may leave the last status stale</footer>
+  <footer>Checks local sessions every 3 seconds. Mac notifications when a session goes idle. An unexpected Codex exit may leave the last status stale.</footer>
 </main>
 <script id="thread-tree">
+const guideLimit = 4;
 // Build one ordered tree from the watched IDs. A missing intermediate chat
 // is shown as a link and excluded from the session totals.
 function projectThreads(threads, collapsed) {
@@ -321,6 +365,14 @@ function projectThreads(threads, collapsed) {
     const node = pending.pop();
     const parent = node.parent;
     node.depth = parent ? parent.depth + 1 : 0;
+    // Only keep stems where an ancestor has a later sibling. Deeper
+    // branches share the fourth rail to leave space for titles.
+    node.guides = [];
+    if (parent) {
+      node.guides = parent.guides.slice(0, guideLimit - 1).map(g => g === 'tee' || g === 'stem' ? 'stem' : 'gap');
+      const continues = parent.children.at(-1) !== node || parent.guides[guideLimit - 1] === 'tee';
+      node.guides.push(continues ? 'tee' : 'elbow');
+    }
     node.path = parent ? parent.path + ' › ' + node.title : node.title;
     node.hidden = !!parent && (parent.hidden || parent.folded);
     node.folded = node.children.length > 0 && collapsed.has(node.id);
@@ -389,12 +441,25 @@ function syncLayout(threads, tree) {
     const row = document.getElementById(root ? 'group' : 'thread').content.firstElementChild.cloneNode(true);
     if (root) {
       list = row.querySelector('ul');
-      row.setAttribute('aria-label', node.title);
+      row.setAttribute('aria-label', 'Main thread, ' + node.title);
       container.append(row);
     } else {
       row.classList.toggle('nested', node.depth > 1);
       row.classList.toggle('context', !node.thread);
-      row.style.setProperty('--indent', Math.min(node.depth - 1, 4));
+      row.style.setProperty('--indent', node.guides.length);
+      row.classList.toggle('capped', node.depth >= guideLimit);
+      if (node.depth > guideLimit) {
+        const lineage = document.createElement('p');
+        lineage.className = 'lineage';
+        lineage.textContent = 'Under ' + node.parent.title;
+        row.querySelector('.name').append(lineage);
+      }
+      const guides = row.querySelector('.guides');
+      for (const kind of node.guides) {
+        const line = document.createElement('i');
+        line.className = kind;
+        guides.append(line);
+      }
       list.append(row);
     }
     const link = row.querySelector('a');
@@ -440,7 +505,7 @@ function paint(threads, offline = false) {
     const {row, link, fold, info, list} = ui;
     row.hidden = node.hidden;
     link.classList.toggle('unread', node.unread);
-    link.setAttribute('aria-label', node.title + (node.unread ? ', unread' : ''));
+    link.setAttribute('aria-label', (node.depth > 1 ? node.path : node.title) + (node.unread ? ', unread' : ''));
     if (!fold.hidden) {
       fold.setAttribute('aria-expanded', String(!node.folded));
       fold.setAttribute('aria-label', (node.folded ? 'Expand ' : 'Collapse ') + node.title);
@@ -449,8 +514,9 @@ function paint(threads, offline = false) {
         list.hidden = node.folded;
       }
       info.hidden = !!node.thread && !node.folded;
+      info.classList.toggle('running', node.runningBelow > 0);
       const total = node.below + (node.below === 1 ? ' side chat' : ' side chats');
-      const summary = node.runningBelow ? total + ' · ' + node.runningBelow + ' running' : total;
+      const summary = node.runningBelow ? total + ', ' + node.runningBelow + ' running' : total;
       if (info.textContent !== summary) info.textContent = summary;
     }
     if (!node.thread) continue;

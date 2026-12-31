@@ -154,22 +154,19 @@ struct AppearanceView: View {
         .background(theme.ink.opacity(0.024))
     }
 
+    private static let sampleRows = ThreadTree([
+        SideChat(id: "cart", title: "Check the cart", parent: "root", group: "Checkout redesign"),
+        SideChat(id: "promo", title: "Test discounts", parent: "cart", group: "Check the cart")
+    ]).rows()
+
     private var preview: some View {
         VStack(spacing: 0) {
             HStack {
                 Text("Temple Threads").font(theme.ui(17, .semibold))
                 Spacer()
                 Text("1 running").font(theme.ui(13, .medium)).foregroundStyle(theme.accent)
-            }.padding(.bottom, 15)
-            HStack(spacing: 7) {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 12))
-                Text("Checkout redesign").font(theme.ui(12, .medium))
-                Spacer()
-            }.foregroundStyle(theme.muted).padding(.bottom, 9)
-            VStack(spacing: 4) {
-                previewRow("Fix the Safari cart flicker", running: true)
-                previewRow("Review discount stacking", running: false)
-            }
+            }.padding(.bottom, 10)
+            ForEach(Self.sampleRows) { previewRow($0) }
         }
         .lineLimit(1).minimumScaleFactor(0.75).padding(17)
         .background(theme.background, in: RoundedRectangle(cornerRadius: 15))
@@ -178,23 +175,30 @@ struct AppearanceView: View {
         .accessibilityElement(children: .ignore).accessibilityLabel("Sample menu preview")
     }
 
-    private func previewRow(_ title: String, running: Bool) -> some View {
-        HStack(spacing: 8) {
-            if running {
-                Circle().fill(theme.ink.opacity(0.3)).frame(width: 6, height: 6).frame(width: 8)
+    private func previewRow(_ row: ThreadRow) -> some View {
+        let guides = ThreadGuides(row: row, open: true, unreadMarker: !row.hasChildren)
+        return HStack(spacing: 0) {
+            if row.hasChildren {
+                DisclosureArrow(expanded: true).frame(width: ThreadGuides.controlWidth)
             } else {
-                UnreadDot()
+                UnreadDot().frame(width: ThreadGuides.controlWidth)
             }
-            Text(title).font(theme.ui(13, .medium)).foregroundStyle(theme.ink)
-            Spacer(minLength: 2)
-            if running {
+            Text(row.title).font(theme.threadTitle(depth: row.depth))
+                .foregroundStyle(row.isRoot ? theme.strong : theme.ink)
+            Spacer(minLength: 6)
+            if row.isRoot {
+                Text("1 of 2 running").font(theme.ui(11.5, .medium)).foregroundStyle(theme.accent)
+            } else if row.hasChildren {
                 Text("1:12").font(theme.code(13)).minimumScaleFactor(0.7)
-                Image(systemName: "circle.dotted").foregroundStyle(theme.accent)
+                Image(systemName: "circle.dotted").foregroundStyle(theme.accent).padding(.leading, 8)
             } else {
                 Text("Completed").font(theme.ui(11.5)).foregroundStyle(theme.accent)
             }
-        }.padding(.horizontal, 10).frame(height: 35)
-            .background(theme.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .padding(.trailing, 10).frame(height: row.isRoot ? 40 : 34)
+        .background(theme.ink.opacity(row.isRoot ? 0.095 : 0), in: RoundedRectangle(cornerRadius: 8))
+        .padding(.leading, guides.indent)
+        .background(guides)
     }
 }
 

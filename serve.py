@@ -13,7 +13,7 @@ import sqlite3
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
-IDENTITY = {"service": "temple-threads", "version": "1.4.1"}
+IDENTITY = {"service": "temple-threads", "version": "1.4.2"}
 CODEX = Path.home() / ".codex"
 CATALOG = CODEX / "state_5.sqlite"
 HTML = Path(__file__).with_name("index.html")

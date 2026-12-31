@@ -23,7 +23,7 @@ class Client:
     def request(self, method, path):
         assert (method, path) == ('GET', '/health')
     def getresponse(self):
-        data = b'{"service":"temple-threads","version":"1.4.1","pid":123}'
+        data = b'{"service":"temple-threads","version":"1.4.2","pid":123}'
         if scenario == 'wrong-pid':
             data = data.replace(b'123', b'999')
         if scenario == 'busy':
@@ -52,7 +52,7 @@ class InstallTests(unittest.TestCase):
         self.stub("codesign", "exit 0")
         self.stub("sleep", "exit 0")
         self.stub("ditto", 'cp -R "$1" "$2"')
-        self.stub("plutil", 'case "$2" in CFBundleIdentifier) echo com.local.temple-threads;; *) echo 1.4.1;; esac')
+        self.stub("plutil", 'case "$2" in CFBundleIdentifier) echo com.local.temple-threads;; *) echo 1.4.2;; esac')
         self.stub("launchctl", """
         job="$HOME/${2##*/}"
         case "$1" in

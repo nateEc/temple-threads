@@ -63,7 +63,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     private var textZoomMonitor: Any?
     private var selectionRevision = 0
     private var fetching = false
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.1"
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.2"
     private let client = URLSession(configuration: .ephemeral)
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -448,9 +448,10 @@ struct Panel: View {
             Text(model.watchingForNewChats ? "Watching for new side chats…" : "No side chats selected")
                 .font(theme.ui(11.5)).foregroundStyle(theme.muted)
         } else {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(rows) { node in
                     menuRow(node)
+                        .padding(.top, node.isRoot && node.id != rows.first?.id ? 10 : 0)
                 }
             }
         }
@@ -462,7 +463,9 @@ struct Panel: View {
 
     var body: some View {
         let rows = model.menuTree.rows(collapsed: collapsed)
-        let listHeight = rows.reduce(CGFloat.zero) { $0 + rowHeight($1) + 3 }
+        let listHeight = rows.reduce(CGFloat.zero) {
+            $0 + rowHeight($1) + ($1.isRoot && $1.id != rows.first?.id ? 10 : 0)
+        }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 HStack {
@@ -576,10 +579,30 @@ struct Panel: View {
     }
 
     private func rowHeight(_ node: ThreadRow) -> CGFloat {
-        guard let session = model.sessionsByID[node.id] else { return 30 }
+        if node.isRoot || node.depth > ThreadGuides.depthLimit { return max(48, ceil(43 * theme.textScale)) }
+        guard let session = model.sessionsByID[node.id] else { return 40 }
         let folded = node.hasChildren && collapsed.contains(node.id)
-        let height = folded ? max(45, 42 * theme.textScale) : 35
+        let height: CGFloat = folded ? max(46, 42 * theme.textScale) : (node.depth == 1 ? 38 : 32)
         return session.state == "running" ? max(height, ceil(theme.codePoints * 1.55)) : height
+    }
+
+    private func branchHeading(_ node: ThreadRow, summary: String, active: Bool) -> some View {
+        let title = Text(node.title).font(theme.threadTitle(depth: node.depth))
+            .foregroundStyle(node.isRoot ? theme.strong : theme.muted)
+        let count = Text(summary).font(theme.ui(11.5, .medium)).monospacedDigit()
+            .foregroundStyle(active ? accent : theme.muted)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                title.fixedSize()
+                Spacer(minLength: 0)
+                count.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                title
+                count
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func menuRow(_ node: ThreadRow) -> some View {
@@ -590,17 +613,16 @@ struct Panel: View {
         let running = model.online ? node.descendants.count { model.sessionsByID[$0]?.state == "running" } : 0
         let total = node.descendants.count
         let quantity = total == 1 ? "1 chat" : "\(total) chats"
-        let summary = running > 0 ? "\(running) running · \(quantity)" : quantity
+        let summary = running > 0 ? "\(running) of \(total) running" : quantity
         let path = (node.path.map(\.title) + [node.title]).joined(separator: " › ")
         let height = rowHeight(node)
+        let guides = ThreadGuides(row: node, open: !folded, unreadMarker: unread)
 
         return HStack(spacing: 0) {
             if node.hasChildren {
                 Button { toggleBranch(node.id) } label: {
-                    Image(systemName: folded ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(theme.muted)
-                        .frame(width: 24, height: height)
+                    DisclosureArrow(expanded: !folded)
+                        .frame(width: ThreadGuides.controlWidth, height: height)
                         .overlay(alignment: .topTrailing) {
                             if hiddenUnread { UnreadDot().padding(.top, 3) }
                         }
@@ -608,11 +630,12 @@ struct Panel: View {
                 }
                 .accessibilityLabel("\(folded ? "Expand" : "Collapse") \(node.title)")
                 .accessibilityValue(summary + (hiddenUnread ? ", unread side chats" : ""))
-                .help((folded ? "Expand" : "Collapse") + " · " + summary)
+                .help((folded ? "Expand" : "Collapse") + " " + node.title + "\n" + summary)
             }
             if unread {
                 Button { model.markRead(node.id) } label: {
-                    UnreadDot().frame(width: node.hasChildren ? 18 : 24, height: height).contentShape(Rectangle())
+                    UnreadDot().frame(width: node.hasChildren ? 20 : ThreadGuides.controlWidth, height: height)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Mark \(node.title) as read")
                 .help("Mark as read")
@@ -620,48 +643,46 @@ struct Panel: View {
             Button { model.open(node.id) } label: {
                 HStack(spacing: 0) {
                     if !node.hasChildren && !unread {
-                        Circle().fill(ink.opacity(0.22)).frame(width: 6, height: 6)
-                            .frame(width: 24).accessibilityHidden(true)
+                        Color.clear.frame(width: ThreadGuides.controlWidth)
                     }
                     if let session {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(node.title).fontWeight(.medium)
-                            if folded {
-                                Text(summary).font(theme.ui(10.5))
-                                    .foregroundStyle(running > 0 ? accent : theme.muted)
-                                    .minimumScaleFactor(0.7)
+                            Text(node.title).font(theme.threadTitle(depth: node.depth))
+                                .foregroundStyle(node.depth == 1 || unread ? ink : theme.muted)
+                            if folded || guides.compressed {
+                                HStack(spacing: 6) {
+                                    if folded {
+                                        Text(summary).foregroundStyle(running > 0 ? accent : theme.muted)
+                                            .minimumScaleFactor(0.7).layoutPriority(1)
+                                    }
+                                    if guides.compressed, let parent = node.path.last {
+                                        Text("In \(parent.title)").foregroundStyle(theme.muted)
+                                    }
+                                }.font(theme.ui(10.5))
                             }
                         }
                         Spacer(minLength: 6)
                         sessionStatus(session, unread: unread).layoutPriority(1)
                     } else {
-                        Text(node.title).font(theme.ui(12, .medium))
-                        Image(systemName: "arrow.up.right").font(.caption2).padding(.leading, 5)
-                        Spacer(minLength: 6)
-                        Text(summary).font(theme.ui(11)).foregroundStyle(running > 0 ? accent : theme.muted)
-                            .minimumScaleFactor(0.7).layoutPriority(1)
+                        let parent = guides.compressed ? node.path.last?.title : nil
+                        branchHeading(node, summary: parent.map { "\(summary) · In \($0)" } ?? summary,
+                                      active: running > 0)
                     }
                 }
-                .lineLimit(1).foregroundStyle(session == nil ? theme.muted : ink)
-                .padding(.trailing, 9).frame(height: height).contentShape(Rectangle())
+                .lineLimit(1).padding(.trailing, 11).frame(height: height).contentShape(Rectangle())
             }
+            .accessibilityAddTraits(node.isRoot ? .isHeader : [])
             .accessibilityValue(unread ? "Unread" : "")
             .help(path)
         }
-        .modifier(MenuRowHighlight(tracked: session != nil))
+        .modifier(MenuRowHighlight(isRoot: node.isRoot))
         .contextMenu {
             if unread {
                 Button("Mark as read", systemImage: "checkmark") { model.markRead(node.id) }
             }
         }
-        .overlay(alignment: .leading) {
-            if node.depth > 1 {
-                Image(systemName: "arrow.turn.down.right").font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(ink.opacity(0.4)).offset(x: -14)
-                    .accessibilityHidden(true).allowsHitTesting(false)
-            }
-        }
-        .padding(.leading, 16 * CGFloat(min(3, max(0, node.depth - 1))))
+        .padding(.leading, guides.indent)
+        .background(guides)
     }
 
     @ViewBuilder private func sessionStatus(_ session: Session, unread: Bool) -> some View {
@@ -686,11 +707,11 @@ struct Panel: View {
 private struct MenuRowHighlight: ViewModifier {
     @Environment(\.threadTheme) private var theme
     @State private var hovering = false
-    let tracked: Bool
+    let isRoot: Bool
 
     func body(content: Content) -> some View {
         content
-            .background(theme.ink.opacity(hovering ? 0.16 : tracked ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .background(theme.ink.opacity(hovering ? 0.15 : isRoot ? 0.095 : 0), in: RoundedRectangle(cornerRadius: 8))
             .onHover { hovering = $0 }
     }
 }
