@@ -54,7 +54,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     private var themeObserver: AnyCancellable?
     private var selectionRevision = 0
     private var fetching = false
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.3"
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.4"
     private let client = URLSession(configuration: .ephemeral)
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -341,7 +341,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     @objc private func screenParametersChanged() {
         guard panel.isVisible else { return }
         guard panel.isPinned else { panel.dismiss(); return }
-        // Re-anchor after AppKit has moved the status item, without stealing keyboard focus.
+        // Recheck the saved frame after the display layout settles, without stealing focus.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.panel.isVisible, self.panel.isPinned else { return }
             self.showMenu(takeFocus: false)
@@ -411,13 +411,38 @@ struct Panel: View {
         return hasDiagnostic ? max(80, maxListHeight - 100) : maxListHeight
     }
 
+    @ViewBuilder private var statusMessage: some View {
+        if let reason = model.issue, reason != .starting {
+            diagnostic(reason.message, canRestore: reason == .watchList)
+        } else if let warning = model.catalogWarning {
+            diagnostic(warning)
+        }
+    }
+
+    @ViewBuilder private var chatRows: some View {
+        if model.sessions.isEmpty && model.online {
+            Text(model.watchingForNewChats ? "Watching for new side chats…" : "No side chats selected")
+                .font(theme.ui(11.5)).foregroundStyle(theme.muted)
+        } else {
+            sessionGroups
+        }
+    }
+
+    @ViewBuilder private var errorMessage: some View {
+        if let error = model.errorMessage { Text(error).font(theme.ui(11.5)).foregroundStyle(.orange) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Temple Threads").font(theme.ui(17, .semibold))
-                Spacer()
-                Text(model.online ? "\(model.running) running" : model.issue == .starting ? "Connecting…" : "Reconnecting…")
-                    .foregroundStyle(accent).fontWeight(.medium)
+                HStack {
+                    Text("Temple Threads").font(theme.ui(17, .semibold))
+                    Spacer(minLength: 4)
+                    Text(model.online ? "\(model.running) running" : model.issue == .starting ? "Connecting…" : "Reconnecting…")
+                        .foregroundStyle(accent).fontWeight(.medium)
+                }
+                .frame(minHeight: 26)
+                .overlay { if window.isPinned { MenuDragArea() } }
                 HStack(spacing: 3) {
                     Button(action: window.togglePin) {
                         Image(systemName: window.isPinned ? "pin.fill" : "pin")
@@ -447,20 +472,25 @@ struct Panel: View {
                         .font(theme.ui(12, .medium)).foregroundStyle(theme.muted)
                 }.help("Appearance (⌘,)")
             }.lineLimit(1).minimumScaleFactor(0.7)
-            if let reason = model.issue, reason != .starting {
-                diagnostic(reason.message, canRestore: reason == .watchList)
-            } else if let warning = model.catalogWarning {
-                diagnostic(warning)
-            }
-            if model.sessions.isEmpty && model.online {
-                Text(model.watchingForNewChats ? "Watching for new side chats…" : "No side chats selected")
-                    .font(theme.ui(11.5)).foregroundStyle(theme.muted)
-            } else if CGFloat(listHeight) > listLimit {
-                ScrollView { sessionGroups }.frame(height: listLimit)
+            if window.isPinned {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        statusMessage
+                        chatRows
+                        errorMessage
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(idealHeight: min(maxListHeight, max(80, CGFloat(listHeight)) + maxListHeight - listLimit))
             } else {
-                sessionGroups
+                statusMessage
+                if CGFloat(listHeight) > listLimit {
+                    ScrollView { chatRows }.frame(height: listLimit)
+                } else {
+                    chatRows
+                }
+                errorMessage
             }
-            if let error = model.errorMessage { Text(error).font(theme.ui(11.5)).foregroundStyle(.orange) }
             Divider()
             HStack(spacing: 16) {
                 Button("Dashboard") { window.dismissIfUnpinned(); NSWorkspace.shared.open(dashboard) }
@@ -480,7 +510,10 @@ struct Panel: View {
                 Button("Quit") { NSApp.terminate(nil) }
             }.font(theme.ui(12, .medium)).lineLimit(1).minimumScaleFactor(0.7)
         }
-        .buttonStyle(.plain).padding(16).frame(width: 385).fixedSize(horizontal: false, vertical: true)
+        .buttonStyle(.plain).padding(16)
+        .frame(minWidth: window.isPinned ? 0 : 385, idealWidth: 385, maxWidth: window.isPinned ? .infinity : 385,
+               maxHeight: window.isPinned ? .infinity : nil, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: !window.isPinned)
         .font(theme.ui(13)).foregroundStyle(ink).background(theme.background)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ink.opacity(0.17)))

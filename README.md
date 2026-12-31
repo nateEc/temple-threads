@@ -43,6 +43,8 @@ Your watch list starts empty. Adding an existing chat won’t trigger alerts for
 
 Click the **pin** next to the running count to keep the menu visible while you work in another app or open a thread. A filled pin means it’s on. Click it again to bring back automatic dismissal when you click outside.
 
+While pinned, drag the title to move the panel or drag an edge or corner to resize it. A shorter panel scrolls the chat list while keeping the controls in reach. Temple Threads remembers the size and position. **Double-click the title** to restore automatic sizing below the menu bar.
+
 Use **×** or the menu bar icon to hide the panel without stopping monitoring. **Esc** also works when the panel has keyboard focus. Temple Threads remembers your pin setting across restarts.
 
 ## Auto Watch
