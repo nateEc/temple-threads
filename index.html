@@ -221,8 +221,9 @@ function syncAppearance(theme) {
   if (!theme) return;
   const style = root.style;
   style.colorScheme = theme.dark ? 'dark' : 'light';
-  style.fontSize = theme.uiSize + 'px';
-  style.setProperty('--code-size', theme.codeSize + 'px');
+  const scale = (theme.textZoom ?? 100) / 100;
+  style.fontSize = Math.max(9, theme.uiSize * scale) + 'px';
+  style.setProperty('--code-size', Math.max(8, theme.codeSize * scale) + 'px');
   const fontStack = (name, fallback) => name ? JSON.stringify(name) + ', ' + fallback : fallback;
   style.setProperty('--ui-font', fontStack(theme.uiFont, 'system-ui, sans-serif'));
   style.setProperty('--code-font', fontStack(theme.codeFont, 'ui-monospace, monospace'));

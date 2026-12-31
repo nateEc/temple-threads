@@ -125,12 +125,15 @@ struct ThreadTheme: Equatable {
         var dark: Bool
         var surface, ink, accent, uiFont, codeFont: String
         var uiSize, codeSize: Int
+        var textZoom: Int? = nil
     }
 
     let preset: ThemePreset
     let values: Export
     let background, ink, strong, muted, accent, fill, onFill: Color
     var dark: Bool { values.dark }
+    var textScale: CGFloat { CGFloat(values.textZoom ?? 100) / 100 }
+    var codePoints: CGFloat { max(8, CGFloat(values.codeSize) * textScale) }
     var appearance: NSAppearance? { NSAppearance(named: dark ? .darkAqua : .aqua) }
 
     init(_ preset: ThemePreset, _ values: Export) {
@@ -151,13 +154,13 @@ struct ThreadTheme: Equatable {
     }
 
     func ui(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        let pts = max(10, size * CGFloat(values.uiSize) / 14)
+        let pts = max(9, max(10, size * CGFloat(values.uiSize) / 14) * textScale)
         return values.uiFont.isEmpty ? .system(size: pts, weight: weight) :
             .custom(values.uiFont, fixedSize: pts).weight(weight)
     }
 
     func code(_ size: CGFloat = 12, _ weight: Font.Weight = .regular) -> Font {
-        let pts = size * CGFloat(values.codeSize) / 12
+        let pts = size * codePoints / 12
         return values.codeFont.isEmpty ? .system(size: pts, weight: weight, design: .monospaced) :
             .custom(values.codeFont, fixedSize: pts).weight(weight).monospacedDigit()
     }
@@ -186,6 +189,21 @@ enum ThemeMode: String, CaseIterable, Codable {
     case light, dark, system
 }
 
+enum TextZoomCommand {
+    case increase, decrease, reset
+
+    init?(characters: String, modifiers: NSEvent.ModifierFlags) {
+        let keys = modifiers.intersection([.command, .option, .control, .shift])
+        guard keys == .command || keys == [.command, .shift] else { return nil }
+        switch characters {
+        case "+", "=": self = .increase
+        case "-", "−": self = .decrease
+        case "0": self = .reset
+        default: return nil
+        }
+    }
+}
+
 struct ThemePreferences: Codable, Equatable {
     var followCodex = false
     var mode = ThemeMode.dark
@@ -195,6 +213,22 @@ struct ThemePreferences: Codable, Equatable {
     var codeFont = ""
     var uiSize = 14
     var codeSize = 12
+    // Keep the base font sizes intact, even while following Codex.
+    private(set) var textZoom: Int? = nil
+    static let zoomRange = 80...130
+    var zoomPercent: Int {
+        min(Self.zoomRange.upperBound, max(Self.zoomRange.lowerBound, textZoom ?? 100))
+    }
+
+    mutating func adjustTextZoom(_ command: TextZoomCommand) {
+        let next: Int
+        switch command {
+        case .increase: next = min(zoomPercent + 10, Self.zoomRange.upperBound)
+        case .decrease: next = max(zoomPercent - 10, Self.zoomRange.lowerBound)
+        case .reset: next = 100
+        }
+        textZoom = next == 100 ? nil : next
+    }
 
     func resolve(systemDark: Bool, codex: CodexAppearance?, families: [String]) -> ThreadTheme {
         let linked = followCodex ? codex : nil
@@ -227,7 +261,8 @@ struct ThemePreferences: Codable, Equatable {
             accent: imported?.accent ?? preset.accent, uiFont: family(ui + preferredUI),
             codeFont: family(code + [preset.code], code: true),
             uiSize: min(16, max(11, linked.map { $0.uiSize ?? 14 } ?? uiSize)),
-            codeSize: min(24, max(8, linked.map { $0.codeSize ?? 12 } ?? codeSize)))
+            codeSize: min(24, max(8, linked.map { $0.codeSize ?? 12 } ?? codeSize)),
+            textZoom: zoomPercent == 100 ? nil : zoomPercent)
         return ThreadTheme(preset, exported)
     }
 }
@@ -250,6 +285,12 @@ final class AppearanceStore: ObservableObject {
         }
     }
     @Published private(set) var families: [String] = []
+
+    func adjustTextZoom(_ command: TextZoomCommand) {
+        var updated = preferences
+        updated.adjustTextZoom(command)
+        if updated != preferences { preferences = updated }
+    }
 
     func reloadFonts() {
         let current = NSFontManager.shared.availableFontFamilies

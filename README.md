@@ -111,6 +111,10 @@ Unread dots survive restarts. Turning notifications back on won’t replay alert
 
 ## Appearance
 
+**Press ⌘+ or ⌘− to resize text, and ⌘0 to restore your original sizes.** ⌘= also zooms in. Focus the menu panel, side chat picker or Appearance window first. A pinned panel in the background leaves shortcuts to the app you’re using.
+
+**Appearance → Text zoom** shows the current percentage. Use the buttons to zoom from 80% to 130% in 10% steps, or click the percentage to reset. Text and timers scale together, and the dashboard follows on its next refresh. Zoom survives restarts and works with **Follow Codex** without changing your base font sizes or writing to Codex.
+
 Choose **Appearance…** from the menu bar and turn on **Follow Codex** to bring your desktop colors and fonts to the menu, side chat picker, and dashboard. Turn it off to return to your own choices.
 
 ![Catppuccin in light mode with Avenir Next for the interface and Menlo for timers, shown in the live menu preview](docs/images/appearance.png)

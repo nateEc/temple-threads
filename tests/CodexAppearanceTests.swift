@@ -1,10 +1,11 @@
-import Foundation
+import AppKit
 import SQLite3
 
 @main
 struct CodexAppearanceTests {
     static func main() throws {
         try verifyThemes()
+        try verifyTextZoom()
         try verifyPicker()
         let input = #"""
         [desktop] # settings
@@ -133,6 +134,44 @@ struct CodexAppearanceTests {
                        excluding: restored.excluded, now: 5)
         list.reconcile(try CatalogEntry.read(path: file.path), now: 6)
         precondition(!list.ids.contains(leaf) && list.excludedIDs.contains(leaf))
+    }
+
+    static func verifyTextZoom() throws {
+        func key(_ chars: String, _ flags: NSEvent.ModifierFlags = .command) -> TextZoomCommand? {
+            TextZoomCommand(characters: chars, modifiers: flags)
+        }
+        precondition(key("=") == .increase && key("+") == .increase)
+        precondition(key("+", [.shift, .command]) == .increase)
+        precondition(key("=", [.shift, .command]) == .increase)
+        precondition(key("-", [.command, .numericPad]) == .decrease)
+        precondition(key("0", [.command, .capsLock]) == .reset)
+        precondition(key("=", []) == nil && key("+", [.option, .command]) == nil)
+        precondition(key("-", [.command, .control]) == nil && key("w") == nil && key("1") == nil)
+        let custom = ThemePreferences(mode: .dark, darkID: "temple", uiFont: "Example", uiSize: 16, codeSize: 14)
+        let previous = try JSONEncoder().encode(custom)
+        var prefs = try JSONDecoder().decode(ThemePreferences.self, from: previous)
+        func resolve(_ codex: CodexAppearance? = nil) -> ThreadTheme {
+            prefs.resolve(systemDark: true, codex: codex, families: ["Example"])
+        }
+        precondition(resolve().textScale == 1 && resolve().values.textZoom == nil)
+        prefs.adjustTextZoom(.increase)
+        let larger = resolve()
+        precondition(larger.textScale == 1.1 && larger.values.textZoom == 110)
+        precondition(larger.values.uiSize == 16 && larger.values.codeSize == 14 && larger.values.uiFont == "Example")
+        let saved = try JSONEncoder().encode(prefs)
+        prefs = try JSONDecoder().decode(ThemePreferences.self, from: saved)
+        precondition(resolve() == larger)
+        for _ in 0..<10 { prefs.adjustTextZoom(.increase) }
+        precondition(resolve().textScale == 1.3)
+        for _ in 0..<10 { prefs.adjustTextZoom(.decrease) }
+        precondition(resolve().textScale == 0.8)
+        prefs.followCodex = true
+        let linked = resolve(CodexAppearance(mode: "dark", dark: .init(id: "nord"), uiSize: 13, codeSize: 12))
+        precondition(linked.preset.id == "nord" && linked.textScale == 0.8 && linked.values.uiSize == 13)
+        prefs.adjustTextZoom(.reset)
+        precondition(prefs.followCodex && resolve().textScale == 1)
+        prefs.followCodex = false
+        precondition(prefs == custom)
     }
 
     static func verifyThemes() throws {

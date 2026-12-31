@@ -60,9 +60,10 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     private var picker: NSWindow?
     private var settings: NSWindow?
     private var themeObserver: AnyCancellable?
+    private var textZoomMonitor: Any?
     private var selectionRevision = 0
     private var fetching = false
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.0"
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.1"
     private let client = URLSession(configuration: .ephemeral)
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -97,6 +98,17 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         let preferences = file.addItem(withTitle: "Appearance…", action: #selector(manageAppearance), keyEquivalent: ",")
         preferences.target = self
         NSApp.mainMenu = menu
+        // A nonactivating panel can have keyboard focus while another app is active.
+        // Keep shortcuts local, including when a picker search field is editing.
+        textZoomMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let window = event.window ?? NSApp.keyWindow,
+                  window === self.panel || window === self.picker || window === self.settings,
+                  let characters = event.charactersIgnoringModifiers,
+                  let command = TextZoomCommand(characters: characters, modifiers: event.modifierFlags)
+            else { return event }
+            self.appearance.adjustTextZoom(command)
+            return nil
+        }
         let action = UNNotificationAction(identifier: "OPEN", title: "Open Thread", options: .foreground)
         center.setNotificationCategories([UNNotificationCategory(identifier: "SESSION", actions: [action],
                                                                   intentIdentifiers: [], options: [])])
@@ -115,6 +127,10 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
         refresh()
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refresh() }
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.permissions() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let textZoomMonitor { NSEvent.removeMonitor(textZoomMonitor) }
     }
 
     func permissions(request: Bool = false) {
@@ -560,8 +576,10 @@ struct Panel: View {
     }
 
     private func rowHeight(_ node: ThreadRow) -> CGFloat {
-        if model.sessionsByID[node.id] == nil { return 30 }
-        return node.hasChildren && collapsed.contains(node.id) ? 45 : 35
+        guard let session = model.sessionsByID[node.id] else { return 30 }
+        let folded = node.hasChildren && collapsed.contains(node.id)
+        let height = folded ? max(45, 42 * theme.textScale) : 35
+        return session.state == "running" ? max(height, ceil(theme.codePoints * 1.55)) : height
     }
 
     private func menuRow(_ node: ThreadRow) -> some View {
@@ -652,7 +670,7 @@ struct Panel: View {
                 if let started = session.started {
                     Text(Date(timeIntervalSince1970: started), style: .timer)
                         .font(theme.code(13)).monospacedDigit().minimumScaleFactor(0.5)
-                        .multilineTextAlignment(.trailing).frame(width: min(100, CGFloat(theme.values.codeSize) * 6))
+                        .multilineTextAlignment(.trailing).frame(width: min(116, theme.codePoints * 6))
                 }
                 RunningIndicator(color: accent).frame(width: 13, height: 13).accessibilityLabel("Running")
             }

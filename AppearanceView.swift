@@ -10,8 +10,10 @@ struct AppearanceView: View {
         VStack(spacing: 0) {
             HStack(spacing: 11) {
                 Image(systemName: "paintpalette.fill").font(.system(size: 23)).foregroundStyle(theme.accent)
-                Text("Appearance").font(.system(size: 23, weight: .semibold))
+                Text("Appearance").font(.system(size: 23 * theme.textScale, weight: .semibold))
                 Spacer()
+                textZoom
+                Divider().frame(height: 18).padding(.horizontal, 4)
                 Toggle("Follow Codex", isOn: $store.preferences.followCodex)
                     .toggleStyle(.switch).controlSize(.small).font(.system(size: 13, weight: .medium))
                     .help("Use the mode, colors and fonts saved by Codex desktop.")
@@ -23,7 +25,7 @@ struct AppearanceView: View {
                 Rectangle().fill(theme.ink.opacity(0.14)).frame(width: 1)
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(theme.preset.name).font(.system(size: 18, weight: .semibold))
+                        Text(theme.preset.name).font(.system(size: 18 * theme.textScale, weight: .semibold))
                         Spacer()
                         Label(theme.dark ? "Dark" : "Light", systemImage: theme.dark ? "moon" : "sun.max")
                             .font(.system(size: 12)).foregroundStyle(theme.muted)
@@ -66,6 +68,34 @@ struct AppearanceView: View {
 
     private var rule: some View { Rectangle().fill(theme.ink.opacity(0.16)).frame(height: 0.5) }
 
+    private var textZoom: some View {
+        let percent = store.preferences.zoomPercent
+        return HStack(spacing: 9) {
+            Text("Text zoom").foregroundStyle(theme.muted)
+            HStack(spacing: 0) {
+                Button { store.adjustTextZoom(.decrease) } label: {
+                    Image(systemName: "minus").frame(width: 30, height: 28).contentShape(Rectangle())
+                }
+                .disabled(percent <= ThemePreferences.zoomRange.lowerBound)
+                .accessibilityLabel("Zoom out").help("Zoom out (⌘−)")
+                Button { store.adjustTextZoom(.reset) } label: {
+                    Text("\(percent)%").monospacedDigit().frame(width: 50, height: 28)
+                        .foregroundStyle(percent == 100 ? theme.ink : theme.accent)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Reset text zoom").accessibilityValue("\(percent)%")
+                .help("Restore your original font sizes (⌘0)")
+                Button { store.adjustTextZoom(.increase) } label: {
+                    Image(systemName: "plus").frame(width: 30, height: 28).contentShape(Rectangle())
+                }
+                .disabled(percent >= ThemePreferences.zoomRange.upperBound)
+                .accessibilityLabel("Zoom in").help("Zoom in (⌘+)")
+            }
+            .background(theme.ink.opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .font(.system(size: 12, weight: .medium))
+    }
+
     private var sidebar: some View {
         VStack(spacing: 10) {
             HStack(spacing: 2) {
@@ -97,7 +127,8 @@ struct AppearanceView: View {
                             } label: {
                                 HStack(spacing: 11) {
                                     Swatch(preset: item)
-                                    Text(item.name).font(.system(size: 13, weight: chosen ? .semibold : .regular))
+                                    Text(item.name).font(.system(size: 13 * theme.textScale, weight: chosen ? .semibold : .regular))
+                                        .lineLimit(1).minimumScaleFactor(0.75)
                                         .foregroundStyle(chosen ? theme.strong : theme.ink)
                                     Spacer(minLength: 0)
                                     if chosen {
@@ -140,7 +171,7 @@ struct AppearanceView: View {
                 previewRow("Review discount stacking", running: false)
             }
         }
-        .lineLimit(1).padding(17)
+        .lineLimit(1).minimumScaleFactor(0.75).padding(17)
         .background(theme.background, in: RoundedRectangle(cornerRadius: 15))
         .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(theme.ink.opacity(0.2)))
         .padding(14).background(theme.ink.opacity(0.055), in: RoundedRectangle(cornerRadius: 21))

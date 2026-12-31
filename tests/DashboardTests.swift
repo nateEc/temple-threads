@@ -36,3 +36,20 @@ context.evaluateScript("""
           'Deep paths retain context and never multiply the single watched chat');
     """)
 print("Dashboard hierarchy, folding, distinct counts and unread indicators passed")
+
+// Exercise the same font sync on initial load, a settings update and reset.
+let appearance = html.components(separatedBy: "<script>")[1].components(separatedBy: "</script>")[0]
+context.evaluateScript("""
+    const style = {setProperty(key, value) { this[key] = value; }};
+    const document = {documentElement: {dataset: {}, style, removeAttribute() {}}};
+    """)
+context.evaluateScript(appearance)
+context.evaluateScript("""
+    const palette = {surface:'#063121', ink:'#c7e6da', accent:'#e4f222', uiSize:14, codeSize:12};
+    syncAppearance({...palette, textZoom: 120});
+    check(parseFloat(style.fontSize) === 16.8 && Math.abs(parseFloat(style['--code-size']) - 14.4) < 1e-6,
+          'Text and timers zoom together');
+    syncAppearance(palette);
+    check(style.fontSize === '14px' && style['--code-size'] === '12px', 'Restore original sizes');
+    """)
+print("Dashboard text zoom and reset passed")

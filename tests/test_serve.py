@@ -225,7 +225,7 @@ class DashboardTests(unittest.TestCase):
         response.send_header.assert_any_call("Cache-Control", "no-store")
         data = json.loads(response.wfile.getvalue())
         self.assertEqual(data["threads"][0]["id"], self.chat["id"])
-        self.assertEqual((data["service"], data["version"]), ("temple-threads", "1.4.0"))
+        self.assertEqual((data["service"], data["version"]), ("temple-threads", "1.4.1"))
 
     def test_health_identifies_the_running_server_without_data_files(self):
         serve.TRACKED.unlink()
@@ -234,14 +234,14 @@ class DashboardTests(unittest.TestCase):
         response = self.request(path="/health")
         response.send_response.assert_called_once_with(200)
         self.assertEqual(json.loads(response.wfile.getvalue()),
-                         dict(service="temple-threads", version="1.4.0", pid=os.getpid()))
+                         dict(service="temple-threads", version="1.4.1", pid=os.getpid()))
 
     def assert_status_error(self, code):
         response = self.request()
         response.send_response.assert_called_once_with(503)
         response.send_header.assert_any_call("Cache-Control", "no-store")
         self.assertEqual(json.loads(response.wfile.getvalue()),
-                         dict(service="temple-threads", version="1.4.0", error=code))
+                         dict(service="temple-threads", version="1.4.1", error=code))
 
     def test_broken_watch_list_returns_a_specific_error(self):
         serve.TRACKED.write_text("{")
@@ -300,3 +300,15 @@ class DashboardTests(unittest.TestCase):
                 payload = json.loads(self.request().wfile.getvalue())
                 self.assertIsNone(payload["appearance"])
                 self.assertEqual(payload["threads"][0]["state"], "running")
+
+    def test_text_zoom_preserves_the_base_font_sizes(self):
+        config = serve.TRACKED.with_name("appearance.json")
+        theme = dict(dark=True, surface="#063121", ink="#c7e6da", accent="#e4f222",
+                     uiFont="", codeFont="", uiSize=16, codeSize=13)
+        for zoom in (80, 100, 110, 130):
+            config.write_text(json.dumps(dict(theme, textZoom=zoom)))
+            self.assertEqual(json.loads(self.request().wfile.getvalue())["appearance"],
+                             dict(theme, textZoom=zoom))
+        for invalid in (0, True, 140, "100%"):
+            config.write_text(json.dumps(dict(theme, textZoom=invalid)))
+            self.assertEqual(serve.appearance(), theme)

@@ -787,8 +787,8 @@ private extension ThreadTheme {
     var symbol: Font { .system(size: 15, weight: .medium) }
     var tick: Font { .system(size: 10, weight: .bold) }
     var gutter: CGFloat { 24 }
-    var watchWidth: CGFloat { 98 }
-    var metaWidth: CGFloat { min(162, max(110, CGFloat(values.codeSize) * 9.2)) }
+    var watchWidth: CGFloat { max(98, 92 * textScale) }
+    var metaWidth: CGFloat { min(162, max(110, codePoints * 9.2)) }
 }
 
 private struct PickerRule: View {
