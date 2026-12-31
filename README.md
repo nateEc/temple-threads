@@ -47,19 +47,38 @@ While pinned, drag the title to move the panel or drag an edge or corner to resi
 
 Use **×** or the menu bar icon to hide the panel without stopping monitoring. **Esc** also works when the panel has keyboard focus. Temple Threads remembers your pin setting across restarts.
 
+## Nested side chats
+
+**A side chat can have side chats of its own.** In v1.4 the menu, picker and dashboard keep the whole branch under its original main thread.
+
+```text
+▾ Checkout                     2 running
+  ▾ Review discounts             00:08:21
+    ├─ Check coupon stacking     00:03:09
+    └─ Check refunds                 Idle
+  ▸ Test Apple Pay                2 chats
+```
+
+Click an arrow to fold a branch. Its running count and unread dot stay visible. Each view remembers its own folds. In the menu and dashboard, click a title to open that exact thread. Hover for the full path.
+
+Each watched chat contributes once to the total, with its own timer, completion and link. You can watch a deeply nested chat without watching its parents. Those parents still show the path but add nothing to the count.
+
 ## Auto Watch
 
-**Auto Watch starts with the first side chat.** After you first launch v1.3.1, every main thread you create defaults to **New**. The app picks up side chats you start directly under it, even those you created while the app was closed.
+**Auto Watch starts with the first side chat.** New main threads default to **New**. The app picks up side chats at every depth, including ones created while the app was closed.
 
 In **Add side chats…**, **Auto-watch new main threads** is on by default. Turning it off keeps existing groups as they are. Turning it back on applies only to main threads you create after saving. Use the **Auto Watch** column for individual groups, then click **Save changes**.
 
 | Mode | What gets watched |
 | --- | --- |
 | Manual | Only the side chats you check. |
-| **New side chats** (default) | Your picks and every side chat created under that main thread from the moment the rule takes effect. |
-| All side chats | All current and future side chats under that main thread, even if a search hides some rows. |
+| **New side chats** (default) | Your picks and every descendant created after the rule took effect. |
+| All side chats | Existing and future descendants, even if a search hides some rows. |
+| Inherit (branches) | Use the nearest ancestor’s rule again. |
 
-**Upgrading?** Your rules and exclusions stay in place. If you upgrade from v1.2, groups with watched chats start in **New**. Older groups you’ve never selected stay manual. Picking your first chat in one of those groups turns on **New** by default.
+The rule beside a side chat controls its descendants. The checkbox controls the chat itself. A branch with its own rule keeps it when the main thread’s rule changes. For example, set a busy branch to **Manual** and leave the rest of the project on **New**.
+
+**Upgrading to v1.4?** Your rules, start dates and individual exclusions stay in place. Eligible nested chats join automatically without sending notifications for past results. Older groups you’ve never selected stay manual. Picking your first chat in one of those groups turns on **New** by default.
 
 Uncheck a chat to exclude it. Switch a group to **Manual** to stop automatic additions and keep your picks. The app checks for new chats and title changes every three seconds. Reviving an older conversation won’t add it.
 
@@ -67,7 +86,7 @@ Uncheck a chat to exclude it. Switch a group to **Manual** to stop automatic add
 
 <p align="center"><img src="docs/images/unread.png" width="429" alt="A red dot on the menu bar icon and beside Review discount stacking. One other chat is still running. System notifications are off."></p>
 
-**Keep notifications off and still see what finished.** A red dot appears on the menu bar icon and next to each side chat with a new result. In the picker, a collapsed main thread shows a dot if any of its side chats has an unread result.
+**Keep notifications off and still see what finished.** A red dot appears on the menu bar icon and next to each side chat with a new result. A folded branch shows a dot for unread descendants. The dashboard mirrors these dots while the menu app is running. Opening a dashboard link leaves the dot in place.
 
 Opening the menu leaves the dots in place. Open a side chat from the menu or a notification to clear its dot. Already saw the result in Codex? Click its red dot in the menu or picker, or right-click the menu row and choose **Mark as read**.
 
@@ -77,7 +96,7 @@ Unread dots survive restarts. Turning notifications back on won’t replay alert
 
 ![The picker shows each main thread’s Auto Watch mode and each side chat’s creation date and last activity](docs/images/side-chats.png)
 
-**Already closed the chat?** If Codex still has it in local history, you can find it here. Search by title, creation date, ID, or a pasted `codex://threads/…` link. A main thread link reveals its side chats. A side chat link goes straight to the matching row.
+**Already closed the chat?** If Codex still has it in local history, you can find it here. Search by title, creation date, ID, or a pasted `codex://threads/…` link. Results keep their path back to the main thread, including descendants of matching branches.
 
 **Two chats with the same name?** Compare the creation date with the last activity column. Hover for the full timestamps and thread ID.
 
@@ -115,7 +134,8 @@ The app checks every three seconds. It remembers the latest finished turn ID in 
 - **Read-only access to Codex.** The picker and Auto Watch read names, relationships, and dates from `~/.codex/state_5.sqlite`. The dashboard uses each watched thread’s current rollout filename from the same database to find its turn metadata in `~/.codex/thread_history_1.sqlite`. This keeps status and alerts tied to the latest run even when Codex changes how it stores the history. The app keeps the original conversation link and never opens the rollout files.
 - **Optional appearance sync.** Only **Follow Codex** reads appearance settings from `~/.codex/config.toml`. The app writes the active mode, three colors, font names, and sizes to `appearance.json` next to the watch list. The dashboard serves just those appearance fields alongside chat status.
 - **Stored locally.** The watch list and rules live in `~/Library/Application Support/Temple Threads/tracked.json`. The previous copy is saved as `tracked.previous.json`. macOS preferences hold your appearance choices, unread state, and last seen turn IDs. No analytics, account setup, or API key.
-- **Visible locally.** The dashboard listens only on `127.0.0.1:8764`. Other software on the same Mac can read its status endpoint. Chat titles can include prompt text and may appear in notifications. Hide notification previews before screen sharing.
+- **Tree and unread state.** The watch list stores the IDs and titles of ancestors for navigation. The app mirrors unread IDs in `unread.json` beside the watch list. The browser remembers collapsed IDs in local storage.
+- **Visible locally.** The dashboard listens only on `127.0.0.1:8764`. Other software on the same Mac can read its status endpoint. Chat titles and ancestor paths can include prompt text and may appear in notifications. Hide notification previews before screen sharing.
 
 ## Maintenance
 

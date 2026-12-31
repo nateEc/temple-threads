@@ -144,6 +144,40 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("newThreadsSince", migrated)
         self.assertNotIn("rules", migrated)
 
+    def test_nested_chat_status_preserves_order_and_only_public_ancestor_fields(self):
+        root = dict(id=self.chat["parent"], title=self.chat["group"])
+        parent = dict(id=self.chat["id"], title=self.chat["title"])
+        context = dict(id=str(uuid4()), title="Unwatched side chat")
+        child = dict(id=str(uuid4()), title="Fix search", parent=context["id"], group=context["title"],
+                     ancestors=[root, dict(parent, private="omit"), context])
+        path = serve.TRACKED.with_name("unread.json")
+        path.write_text(json.dumps([child["id"], context["id"], "untracked"]))
+        serve.TRACKED.write_text(json.dumps(dict(version=3, rules={}, chats=[child, self.chat])))
+        self.turn(1, "inProgress")
+        self.db.execute("INSERT INTO thread_turns VALUES (?,1,'nested','completed',200,600)", (child["id"],))
+        self.db.commit()
+        data = json.loads(self.request().wfile.getvalue())
+        nested, direct = data["threads"]
+        self.assertEqual(nested["ancestors"], [root, parent, context])
+        self.assertEqual((nested["id"], nested["state"], nested["unread"]), (child["id"], "idle", True))
+        self.assertEqual((direct["id"], direct["state"]), (self.chat["id"], "running"))
+        self.assertNotIn("unread", direct)
+        self.assertNotIn("ancestors", direct)
+        self.assertNotIn("untracked", json.dumps(data))
+        for invalid in ("[]", "{", "{}", "[{}]", "null"):
+            with self.subTest(unread=invalid):
+                path.write_text(invalid)
+                self.assertNotIn("unread", serve.snapshot()["threads"][0])
+
+    def test_malformed_ancestor_paths_do_not_become_links(self):
+        parent = dict(id=self.chat["parent"], title=self.chat["group"])
+        for ancestors in ([], {}, [None], [dict(parent, id=12)], [dict(parent, title=None)],
+                          [dict(parent, id="bad"), parent], [dict(parent, id=str(uuid4()))],
+                          [parent, parent], [dict(parent, id=self.chat["id"]), parent]):
+            with self.subTest(ancestors=ancestors):
+                serve.TRACKED.write_text(json.dumps([dict(self.chat, ancestors=ancestors)]))
+                self.assert_status_error("watch_list")
+
     def test_empty_history_is_distinct_from_an_unrecognized_status(self):
         self.assertEqual(serve.snapshot()["threads"], [
             dict(self.chat, state="unknown", empty=True, started=None, last=None)
@@ -191,7 +225,7 @@ class DashboardTests(unittest.TestCase):
         response.send_header.assert_any_call("Cache-Control", "no-store")
         data = json.loads(response.wfile.getvalue())
         self.assertEqual(data["threads"][0]["id"], self.chat["id"])
-        self.assertEqual((data["service"], data["version"]), ("temple-threads", "1.3.4"))
+        self.assertEqual((data["service"], data["version"]), ("temple-threads", "1.4.0"))
 
     def test_health_identifies_the_running_server_without_data_files(self):
         serve.TRACKED.unlink()
@@ -200,14 +234,14 @@ class DashboardTests(unittest.TestCase):
         response = self.request(path="/health")
         response.send_response.assert_called_once_with(200)
         self.assertEqual(json.loads(response.wfile.getvalue()),
-                         dict(service="temple-threads", version="1.3.4", pid=os.getpid()))
+                         dict(service="temple-threads", version="1.4.0", pid=os.getpid()))
 
     def assert_status_error(self, code):
         response = self.request()
         response.send_response.assert_called_once_with(503)
         response.send_header.assert_any_call("Cache-Control", "no-store")
         self.assertEqual(json.loads(response.wfile.getvalue()),
-                         dict(service="temple-threads", version="1.3.4", error=code))
+                         dict(service="temple-threads", version="1.4.0", error=code))
 
     def test_broken_watch_list_returns_a_specific_error(self):
         serve.TRACKED.write_text("{")

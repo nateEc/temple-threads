@@ -24,12 +24,13 @@
   --marker: #628074;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; min-height: 100vh; color: var(--ink); background: var(--paper); }
 main { width: min(1120px, calc(100% - 48px)); margin: clamp(26px, 6vh, 72px) auto 30px; }
 h1, h2, p { margin: 0; }
 a { color: inherit; text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 4px; }
-a:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; border-radius: 2px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
 .hero {
   position: relative;
   display: grid;
@@ -50,7 +51,6 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; border-
 .counter strong { font: 500 min(10vw, calc(5.4 * var(--code-size)))/.95 var(--code-font); color: var(--accent); }
 .counter small { color: var(--quiet); font-size: .86rem; white-space: nowrap; }
 .meter { display: grid; grid-template-columns: repeat(2, 24px); max-height: 94px; overflow: hidden; gap: 4px; }
-.meter[hidden] { display: none; }
 .meter span { height: 10px; border-radius: 2px; border: 1px solid var(--marker); }
 .meter span[data-state="idle"] { background: var(--marker); border-color: transparent; }
 .meter span[data-state="running"] { background: var(--accent); border-color: transparent; }
@@ -63,21 +63,74 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; border-
   background: var(--face);
   overflow: clip;
 }
-.group-header { padding: 26px 25px; background: var(--group); border-right: 1px solid var(--edge); }
-.group-header p { color: var(--quiet); font-size: .86rem; }
-.group h2 { margin: 7px 0 12px; font-size: clamp(1.14rem, 2.3vw, 1.5rem); line-height: 1.35; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.group-header { padding: 17px 22px; background: var(--group); border-right: 1px solid var(--edge); }
+.group-header p, .info { color: var(--quiet); font-size: .86rem; }
+.group h2 { margin: 4px 0 10px; font-size: clamp(1.14rem, 2.3vw, 1.5rem); line-height: 1.35; letter-spacing: -.02em; overflow-wrap: anywhere; }
 .group-header a::after { content: " ↗"; color: var(--quiet); font-size: .93rem; }
+.group-label { display: flex; align-items: center; gap: 3px; margin-left: -6px; }
+.group.folded { grid-template-columns: minmax(0, 1fr); }
+.group.folded .group-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; border: 0; }
+.group.folded h2 { margin: 0; font-size: 1.14rem; }
+.group.folded .info { margin-left: auto; }
+.fold {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--quiet);
+  cursor: pointer;
+}
+.fold:hover { background: var(--idle); color: var(--ink); }
+.fold::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.8px 1.8px 0;
+  transform: translateX(-1px) rotate(-45deg);
+}
+.fold[aria-expanded="true"]::before { transform: translateY(-1px) rotate(45deg); }
+.unread::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff4b51;
+  margin-right: .55em;
+  vertical-align: .12em;
+  box-shadow: 0 0 0 2px var(--face);
+}
 .threads { list-style: none; padding: 5px 20px; margin: 0; }
 .thread {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 12px;
-  min-height: 55px;
-  border-bottom: 1px solid var(--edge);
+  gap: 6px;
+  min-height: 50px;
+  padding-inline-start: calc(var(--indent) * min(1.45rem, 3vw));
 }
-.thread:last-child { border-bottom: 0; }
-.thread a { display: block; padding: 13px 2px; font-size: 1.07rem; font-weight: 650; overflow-wrap: anywhere; }
+.thread:not([hidden]) ~ .thread { border-top: 1px solid var(--edge); }
+.thread.nested .fold[hidden] + .name::before {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 11px;
+  top: calc(50% - 11px);
+  left: -19px;
+  border: solid var(--marker);
+  border-width: 0 0 1px 1px;
+  border-radius: 0 0 0 4px;
+}
+.name { position: relative; grid-column: 2; padding: 10px 0; }
+.name .info { margin-top: 3px; }
+.thread a { font-size: 1.07rem; font-weight: 650; overflow-wrap: anywhere; }
+.thread.nested a { font-size: 1rem; font-weight: 550; }
+.thread.context a { color: var(--quiet); font-weight: 500; }
 .thread a::after { content: " ↗"; color: var(--quiet); font-size: .79rem; }
 .badge {
   display: inline-flex;
@@ -92,6 +145,7 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; border-
 }
 .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 [data-state="running"] .badge { background: var(--active); color: var(--accent); }
+.badge time { font-family: var(--code-font); font-size: var(--code-size); font-variant-numeric: tabular-nums; }
 [data-state="running"] .badge::before {
   width: 12px;
   height: 12px;
@@ -109,14 +163,21 @@ footer { margin: 14px 3px 0; color: var(--quiet); font-size: .86rem; line-height
   .meter { grid-template-columns: repeat(2, 12px); }
   .meter span { height: 6px; }
   .counter small { display: block; margin-top: 4px; }
-  .group { grid-template-columns: 1fr; }
+  .group { grid-template-columns: minmax(0, 1fr); }
   .group-header { padding: 14px 16px; border-right: 0; border-bottom: 1px solid var(--edge); }
   .group h2 { margin: 4px 0; }
   .threads { padding: 0 14px; }
 }
+@media (max-width: 480px), (min-width: 641px) and (max-width: 850px) {
+  .badge:has(time:not([hidden])) span { position: absolute; clip-path: inset(50%); }
+  .badge time { font-size: min(var(--code-size), 13px); }
+}
 @media (max-width: 480px) {
   .hero { grid-template-columns: minmax(0, 1fr); }
   .counter small { display: inline; }
+  .thread { gap: 3px; }
+  .threads { padding: 0 8px; }
+  .badge { padding: 5px 7px; }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-state="running"] .badge::before { animation: none; }
@@ -208,17 +269,78 @@ syncAppearance(JSON.parse(document.documentElement.dataset.appearance || 'null')
   <template id="group">
     <section class="group">
       <header class="group-header">
-        <p>Main thread</p>
+        <div class="group-label"><button class="fold" type="button"></button><p>Main thread</p></div>
         <h2><a></a></h2>
         <p class="info"></p>
       </header>
       <ul class="threads"></ul>
     </section>
   </template>
+  <template id="thread">
+    <li class="thread">
+      <button class="fold" type="button"></button>
+      <div class="name"><a></a><p class="info" hidden></p></div>
+      <span class="badge"><span></span><time hidden></time></span>
+    </li>
+  </template>
   <footer>Checks local sessions every 3 seconds · Mac notifications when a session goes idle · An unexpected Codex exit may leave the last status stale</footer>
 </main>
+<script id="thread-tree">
+// Build one ordered tree from the watched IDs. A missing intermediate chat
+// is shown as a link and excluded from the session totals.
+function projectThreads(threads, collapsed) {
+  const watched = new Map(threads.map(thread => [thread.id, thread]));
+  const nodes = new Map();
+  for (const thread of watched.values()) {
+    const path = thread.ancestors ?? [{id: thread.parent, title: thread.group}];
+    let parent = null;
+    for (const ref of [...path, thread]) {
+      if (!nodes.has(ref.id)) {
+        const tracked = watched.get(ref.id);
+        nodes.set(ref.id, {
+          id: ref.id, title: tracked?.title ?? ref.title, thread: tracked, children: [],
+          below: 0, runningBelow: 0, unreadBelow: false
+        });
+      }
+      const node = nodes.get(ref.id);
+      if (parent && (!node.parent || ref === thread)) node.parent = parent;
+      parent = node;
+    }
+  }
+
+  const pending = [];
+  for (const node of nodes.values()) {
+    if (node.parent) node.parent.children.push(node);
+    else pending.push(node);
+  }
+  pending.reverse();
+  const rows = [];
+  let running = 0;
+  while (pending.length) {
+    const node = pending.pop();
+    const parent = node.parent;
+    node.depth = parent ? parent.depth + 1 : 0;
+    node.path = parent ? parent.path + ' › ' + node.title : node.title;
+    node.hidden = !!parent && (parent.hidden || parent.folded);
+    node.folded = node.children.length > 0 && collapsed.has(node.id);
+    if (node.thread?.state === 'running') running++;
+    rows.push(node);
+    for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]);
+  }
+  if (rows.length !== nodes.size) throw Error('watch_list');
+  // Count in reverse tree order so folded branches still receive every update.
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const node = rows[i];
+    node.unread = !!node.thread?.unread || (node.folded && node.unreadBelow);
+    if (!node.parent) continue;
+    node.parent.below += node.below + (node.thread ? 1 : 0);
+    node.parent.runningBelow += node.runningBelow + (node.thread?.state === 'running' ? 1 : 0);
+    node.parent.unreadBelow ||= !!node.thread?.unread || node.unreadBelow;
+  }
+  return {rows, running};
+}
+</script>
 <script>
-const groups = new Map();
 const container = document.querySelector('.groups');
 let layout = '';
 const check = document.getElementById('check');
@@ -236,61 +358,113 @@ const diagnostics = {
   history_unavailable: 'Cannot read Codex history. Check local file access.'
 };
 
-function syncLayout(threads) {
-  const signature = JSON.stringify(threads.map(t => [t.id, t.title, t.parent, t.group]));
+const collapseKey = 'temple-threads.folded';
+let collapsed = new Set();
+try {
+  const ids = JSON.parse(localStorage.getItem(collapseKey));
+  if (Array.isArray(ids)) collapsed = new Set(ids);
+} catch { /* Private browsing may block storage. */ }
+let current = [];
+let disconnected = true;
+
+function toggle(id) {
+  if (collapsed.has(id)) collapsed.delete(id);
+  else collapsed.add(id);
+  try { localStorage.setItem(collapseKey, JSON.stringify([...collapsed])); } catch {}
+  paint(current, disconnected);
+}
+
+function syncLayout(threads, tree) {
+  const signature = JSON.stringify(threads.map(t => [t.id, t.title, t.parent, t.group, t.ancestors]));
   if (signature === layout) return;
   rows.clear();
-  groups.clear();
   container.replaceChildren();
   meter.replaceChildren();
   meter.hidden = threads.length > 12;
   if (!threads.length) container.textContent = 'Choose Add side chats in Temple Threads to start monitoring.';
-  for (const thread of threads) {
-    if (!groups.has(thread.parent)) {
-      const section = document.getElementById('group').content.firstElementChild.cloneNode(true);
-      const link = section.querySelector('a');
-      link.href = 'codex://threads/' + thread.parent;
-      link.textContent = thread.group;
-      section.setAttribute('aria-label', thread.group);
-      groups.set(thread.parent, {
-        info: section.querySelector('.info'), list: section.querySelector('ul'), ids: []
-      });
-      container.append(section);
+  let list;
+  for (const node of tree.rows) {
+    const root = node.depth === 0;
+    const row = document.getElementById(root ? 'group' : 'thread').content.firstElementChild.cloneNode(true);
+    if (root) {
+      list = row.querySelector('ul');
+      row.setAttribute('aria-label', node.title);
+      container.append(row);
+    } else {
+      row.classList.toggle('nested', node.depth > 1);
+      row.classList.toggle('context', !node.thread);
+      row.style.setProperty('--indent', Math.min(node.depth - 1, 4));
+      list.append(row);
     }
-    groups.get(thread.parent).ids.push(thread.id);
-  }
-  for (const group of groups.values()) {
-    group.label = group.ids.length + (group.ids.length === 1 ? ' side chat' : ' side chats');
-    for (const id of group.ids) {
-      const cell = document.createElement('span');
-      meter.append(cell);
-      rows.set(id, {cell});
+    const link = row.querySelector('a');
+    link.href = 'codex://threads/' + node.id;
+    link.textContent = node.title;
+    link.title = node.path;
+    const fold = row.querySelector('button');
+    fold.hidden = !node.children.length;
+    const id = node.id;
+    if (!fold.hidden) fold.addEventListener('click', () => toggle(id));
+    const ui = {row, link, fold, info: row.querySelector('.info'), list: root && list};
+    if (node.thread) {
+      ui.cell = document.createElement('span');
+      meter.append(ui.cell);
+      ui.label = row.querySelector('.badge span');
+      ui.time = row.querySelector('time');
+    } else if (!root) {
+      row.querySelector('.badge').hidden = true;
     }
+    rows.set(node.id, ui);
   }
   layout = signature;
 }
 
-function setState(entry, state) {
-  entry.cell.dataset.state = state;
-  if (!entry.row || entry.row.dataset.state === state) return;
-  entry.row.dataset.state = state;
-  entry.badge.textContent = labels[state] || labels.unknown;
+function tick() {
+  const now = Date.now() / 1000;
+  const pad = value => String(value).padStart(2, '0');
+  for (const {time, row, started} of rows.values()) {
+    if (row.hidden || !time || time.hidden) continue;
+    const seconds = Math.max(0, Math.floor(now - started));
+    time.textContent = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(pad).join(':');
+    time.dateTime = 'PT' + seconds + 'S';
+  }
 }
 
-function show(group, thread) {
-  const entry = rows.get(thread.id);
-  if (!entry.row) {
-    entry.row = document.createElement('li');
-    entry.row.className = 'thread';
-    const link = document.createElement('a');
-    link.href = 'codex://threads/' + thread.id;
-    link.textContent = thread.title;
-    entry.badge = document.createElement('span');
-    entry.badge.className = 'badge';
-    entry.row.append(link, entry.badge);
-    group.list.append(entry.row);
+function paint(threads, offline = false) {
+  const tree = projectThreads(threads, collapsed);
+  syncLayout(threads, tree);
+  current = threads;
+  disconnected = offline;
+  for (const node of tree.rows) {
+    const ui = rows.get(node.id);
+    const {row, link, fold, info, list} = ui;
+    row.hidden = node.hidden;
+    link.classList.toggle('unread', node.unread);
+    link.setAttribute('aria-label', node.title + (node.unread ? ', unread' : ''));
+    if (!fold.hidden) {
+      fold.setAttribute('aria-expanded', String(!node.folded));
+      fold.setAttribute('aria-label', (node.folded ? 'Expand ' : 'Collapse ') + node.title);
+      if (list) {
+        row.classList.toggle('folded', node.folded);
+        list.hidden = node.folded;
+      }
+      info.hidden = !!node.thread && !node.folded;
+      const total = node.below + (node.below === 1 ? ' side chat' : ' side chats');
+      const summary = node.runningBelow ? total + ' · ' + node.runningBelow + ' running' : total;
+      if (info.textContent !== summary) info.textContent = summary;
+    }
+    if (!node.thread) continue;
+    const state = node.thread.empty ? 'empty' : node.thread.state;
+    if (row.dataset.state !== state) {
+      ui.cell.dataset.state = row.dataset.state = state;
+      ui.label.textContent = labels[state] || labels.unknown;
+    }
+    ui.started = node.thread.started;
+    ui.time.hidden = state !== 'running' || !Number.isFinite(ui.started);
   }
-  setState(entry, thread.empty ? 'empty' : thread.state);
+  const known = !threads.length || threads.some(t => t.empty || t.state !== 'unknown');
+  const displayCount = !offline && known ? String(tree.running) : '–';
+  if (count.textContent !== displayCount) count.textContent = displayCount;
+  tick();
 }
 
 async function refresh() {
@@ -300,32 +474,13 @@ async function refresh() {
     if (data.service !== 'temple-threads') throw new Error('service');
     if (!response.ok) throw new Error(data.error);
     syncAppearance(data.appearance);
-    syncLayout(data.threads);
-    const byId = new Map(data.threads.map(thread => [thread.id, thread]));
-    let running = 0;
-    let hasKnownState = false;
-    for (const group of groups.values()) {
-      let groupRunning = 0;
-      for (const id of group.ids) {
-        const thread = byId.get(id);
-        if (thread) show(group, thread);
-        else setState(rows.get(id), 'unknown');
-        if (thread?.state === 'running') groupRunning++;
-        if (thread && (thread.empty || thread.state !== 'unknown')) hasKnownState = true;
-      }
-      running += groupRunning;
-      group.info.textContent = groupRunning ? group.label + ' · ' + groupRunning + ' running' : group.label;
-    }
-    const displayCount = hasKnownState || !rows.size ? String(running) : '–';
-    if (count.textContent !== displayCount) count.textContent = displayCount;
+    paint(data.threads);
     if (!diagnosis.hidden || !clock.isConnected) check.replaceChildren('Last checked ', clock);
     diagnosis.hidden = true;
     clock.dateTime = data.checked;
     clock.textContent = new Date(data.checked).toLocaleTimeString('en-US', {hour12: false});
   } catch (error) {
-    rows.forEach(entry => setState(entry, 'unknown'));
-    groups.forEach(group => { group.info.textContent = group.label; });
-    if (count.textContent !== '–') count.textContent = '–';
+    paint(current.map(t => ({...t, state: 'unknown', empty: false})), true);
     const message = Object.hasOwn(diagnostics, error.message)
       ? diagnostics[error.message] : 'Cannot reach the Temple Threads service.';
     if (diagnosis.textContent !== message) diagnosis.textContent = message;
@@ -340,6 +495,7 @@ async function refresh() {
     setTimeout(refresh, 3000);
   }
 }
+setInterval(tick, 1000);
 refresh();
 </script>
 </body>

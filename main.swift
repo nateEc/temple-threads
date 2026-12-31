@@ -24,7 +24,7 @@ func notification(for session: Session, test: Bool = false) -> UNNotificationReq
     let result = test ? "Test notification" : session.last?.label ?? "Idle"
     let time = test ? nil : session.last?.duration
     content.subtitle = result + (time.map { " · " + duration($0 / 1000) } ?? "")
-    content.body = session.group
+    content.body = session.chat.path.map(\.title).joined(separator: " › ")
     content.sound = .default
     content.categoryIdentifier = "SESSION"
     content.userInfo = ["threadID": session.id]
@@ -34,13 +34,21 @@ func notification(for session: Session, test: Bool = false) -> UNNotificationReq
 }
 
 final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
-    @Published var sessions: [Session] = []
+    @Published var sessions: [Session] = [] {
+        didSet {
+            // Preserve the service's ID order. Only the menu presents a tree.
+            menuTree = ThreadTree(sessions.map(\.chat))
+            sessionsByID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
+        }
+    }
+    private(set) var menuTree = ThreadTree([])
+    private(set) var sessionsByID: [String: Session] = [:]
     @Published private(set) var issue: ServiceIssue? = .starting
     @Published private(set) var catalogWarning: String?
     @Published private(set) var watchingForNewChats = false
     private(set) var lastSuccess: Date?
     var online: Bool { issue == nil }
-    let unread = UnreadState()
+    let unread = UnreadState(dashboardFile: SideChat.file.deletingLastPathComponent().appendingPathComponent("unread.json"))
     @Published var permission: UNAuthorizationStatus = .notDetermined
     @Published var errorMessage: String?
     var running: Int { sessions.filter { $0.state == "running" }.count }
@@ -54,7 +62,7 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
     private var themeObserver: AnyCancellable?
     private var selectionRevision = 0
     private var fetching = false
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.4"
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.0"
     private let client = URLSession(configuration: .ephemeral)
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -198,11 +206,11 @@ final class Monitor: NSObject, ObservableObject, NSApplicationDelegate, UNUserNo
             let synced = try current.syncing(entries)
             if synced != current { self?.applySelection(removed: []) }
             return synced
-        }, onSave: { [weak self] original, selected, modes, choices, watchNewThreads in
+        }, onSave: { [weak self] original, selected, modes, choices, watchNewThreads, excluded in
             let latest = try WatchList.load()
             var next = latest
             try next.apply(original: original, selected: selected, modes: modes,
-                           choices: choices.map(\.chat), watchNewThreads: watchNewThreads)
+                           choices: choices.map(\.chat), watchNewThreads: watchNewThreads, excluding: excluded)
             try next.save(replacing: latest)
             self?.applySelection(removed: latest.ids.subtracting(next.ids))
         }, onRead: { [weak self] in self?.markRead($0) }, close: { [weak window] in window?.close() })
@@ -404,7 +412,7 @@ struct Panel: View {
     @Environment(\.threadTheme) private var theme
     private var ink: Color { theme.ink }
     private var accent: Color { theme.accent }
-    @State private var hovering: String?
+    @State private var collapsed = Set(defaults.stringArray(forKey: "menuCollapsed") ?? [])
 
     private var listLimit: CGFloat {
         let hasDiagnostic = (model.issue != nil && model.issue != .starting) || model.catalogWarning != nil
@@ -419,12 +427,16 @@ struct Panel: View {
         }
     }
 
-    @ViewBuilder private var chatRows: some View {
+    @ViewBuilder private func chatRows(_ rows: [ThreadRow]) -> some View {
         if model.sessions.isEmpty && model.online {
             Text(model.watchingForNewChats ? "Watching for new side chats…" : "No side chats selected")
                 .font(theme.ui(11.5)).foregroundStyle(theme.muted)
         } else {
-            sessionGroups
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(rows) { node in
+                    menuRow(node)
+                }
+            }
         }
     }
 
@@ -433,6 +445,8 @@ struct Panel: View {
     }
 
     var body: some View {
+        let rows = model.menuTree.rows(collapsed: collapsed)
+        let listHeight = rows.reduce(CGFloat.zero) { $0 + rowHeight($1) + 3 }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 HStack {
@@ -476,18 +490,18 @@ struct Panel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         statusMessage
-                        chatRows
+                        chatRows(rows)
                         errorMessage
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(idealHeight: min(maxListHeight, max(80, CGFloat(listHeight)) + maxListHeight - listLimit))
+                .frame(idealHeight: min(maxListHeight, max(80, listHeight) + maxListHeight - listLimit))
             } else {
                 statusMessage
-                if CGFloat(listHeight) > listLimit {
-                    ScrollView { chatRows }.frame(height: listLimit)
+                if listHeight > listLimit {
+                    ScrollView { chatRows(rows) }.frame(height: listLimit)
                 } else {
-                    chatRows
+                    chatRows(rows)
                 }
                 errorMessage
             }
@@ -538,74 +552,128 @@ struct Panel: View {
         .padding(10).font(theme.ui(12)).background(ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private var listHeight: Int {
-        model.sessions.count * 38 + Set(model.sessions.map(\.parent)).count * 38
+    private func toggleBranch(_ id: String) {
+        if !collapsed.insert(id).inserted { collapsed.remove(id) }
+        defaults.set(collapsed.sorted(), forKey: "menuCollapsed")
+        // Let SwiftUI update its intrinsic height before re-anchoring the compact panel.
+        DispatchQueue.main.async { window.resizeToFit() }
     }
 
-    private var sessionGroups: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            let grouped = Dictionary(grouping: model.sessions, by: \.parent)
-            ForEach(model.sessions.filter { $0.id == grouped[$0.parent]?.first?.id }) { first in
-                VStack(alignment: .leading, spacing: 3) {
-                    Button { model.open(first.parent) } label: {
-                        HStack {
-                            Image(systemName: "arrow.triangle.branch")
-                            Text(first.group).lineLimit(1)
-                            Image(systemName: "arrow.up.right").font(.caption2)
-                        }.font(theme.ui(12, .medium))
-                    }.foregroundStyle(ink.opacity(0.78)).padding(.bottom, 3)
-                    ForEach(grouped[first.parent] ?? []) { session in
-                        row(session)
-                    }
-                }
-            }
-        }
+    private func rowHeight(_ node: ThreadRow) -> CGFloat {
+        if model.sessionsByID[node.id] == nil { return 30 }
+        return node.hasChildren && collapsed.contains(node.id) ? 45 : 35
     }
 
-    func row(_ session: Session) -> some View {
-        let active = model.online && session.state == "running"
-        let unread = model.unread.ids.contains(session.id)
+    private func menuRow(_ node: ThreadRow) -> some View {
+        let session = model.sessionsByID[node.id]
+        let unread = session != nil && model.unread.ids.contains(node.id)
+        let folded = node.hasChildren && collapsed.contains(node.id)
+        let hiddenUnread = folded && !model.unread.ids.isDisjoint(with: node.descendants)
+        let running = model.online ? node.descendants.count { model.sessionsByID[$0]?.state == "running" } : 0
+        let total = node.descendants.count
+        let quantity = total == 1 ? "1 chat" : "\(total) chats"
+        let summary = running > 0 ? "\(running) running · \(quantity)" : quantity
+        let path = (node.path.map(\.title) + [node.title]).joined(separator: " › ")
+        let height = rowHeight(node)
+
         return HStack(spacing: 0) {
-            if unread {
-                Button { model.markRead(session.id) } label: {
-                    UnreadDot().frame(width: 25, height: 35).contentShape(Rectangle())
+            if node.hasChildren {
+                Button { toggleBranch(node.id) } label: {
+                    Image(systemName: folded ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(theme.muted)
+                        .frame(width: 24, height: height)
+                        .overlay(alignment: .topTrailing) {
+                            if hiddenUnread { UnreadDot().padding(.top, 3) }
+                        }
+                        .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Mark \(session.title) as read")
+                .accessibilityLabel("\(folded ? "Expand" : "Collapse") \(node.title)")
+                .accessibilityValue(summary + (hiddenUnread ? ", unread side chats" : ""))
+                .help((folded ? "Expand" : "Collapse") + " · " + summary)
+            }
+            if unread {
+                Button { model.markRead(node.id) } label: {
+                    UnreadDot().frame(width: node.hasChildren ? 18 : 24, height: height).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Mark \(node.title) as read")
                 .help("Mark as read")
             }
-            Button { model.open(session.id) } label: {
-                HStack(spacing: 8) {
-                    if !unread {
+            Button { model.open(node.id) } label: {
+                HStack(spacing: 0) {
+                    if !node.hasChildren && !unread {
                         Circle().fill(ink.opacity(0.22)).frame(width: 6, height: 6)
-                            .frame(width: 8).accessibilityHidden(true)
+                            .frame(width: 24).accessibilityHidden(true)
                     }
-                    Text(session.title).fontWeight(.medium).lineLimit(1)
-                    Spacer()
-                    if active {
-                        if let started = session.started {
-                            Text(Date(timeIntervalSince1970: started), style: .timer)
-                                .font(theme.code(13)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
-                                .multilineTextAlignment(.trailing).frame(width: min(115, CGFloat(theme.values.codeSize) * 6))
+                    if let session {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(node.title).fontWeight(.medium)
+                            if folded {
+                                Text(summary).font(theme.ui(10.5))
+                                    .foregroundStyle(running > 0 ? accent : theme.muted)
+                                    .minimumScaleFactor(0.7)
+                            }
                         }
-                        RunningIndicator(color: theme.accent).frame(width: 13, height: 13).accessibilityLabel("Running")
+                        Spacer(minLength: 6)
+                        sessionStatus(session, unread: unread).layoutPriority(1)
                     } else {
-                        Text(!model.online ? "Unknown" : session.empty == true ? "No turns yet" :
-                                session.state == "unknown" ? "Unknown" : unread ? session.last?.label ?? "Idle" : "Idle")
-                            .font(theme.ui(11.5)).foregroundStyle(unread ? accent : ink.opacity(0.73))
+                        Text(node.title).font(theme.ui(12, .medium))
+                        Image(systemName: "arrow.up.right").font(.caption2).padding(.leading, 5)
+                        Spacer(minLength: 6)
+                        Text(summary).font(theme.ui(11)).foregroundStyle(running > 0 ? accent : theme.muted)
+                            .minimumScaleFactor(0.7).layoutPriority(1)
                     }
                 }
-                .padding(.leading, unread ? 0 : 9).padding(.trailing, 9).frame(height: 35)
-                .contentShape(Rectangle())
+                .lineLimit(1).foregroundStyle(session == nil ? theme.muted : ink)
+                .padding(.trailing, 9).frame(height: height).contentShape(Rectangle())
             }
             .accessibilityValue(unread ? "Unread" : "")
+            .help(path)
         }
-        .background(hovering == session.id ? ink.opacity(0.16) : ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-        .onHover { inside in hovering = inside ? session.id : nil }
+        .modifier(MenuRowHighlight(tracked: session != nil))
         .contextMenu {
             if unread {
-                Button("Mark as read", systemImage: "checkmark") { model.markRead(session.id) }
+                Button("Mark as read", systemImage: "checkmark") { model.markRead(node.id) }
             }
         }
+        .overlay(alignment: .leading) {
+            if node.depth > 1 {
+                Image(systemName: "arrow.turn.down.right").font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(ink.opacity(0.4)).offset(x: -14)
+                    .accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
+        .padding(.leading, 16 * CGFloat(min(3, max(0, node.depth - 1))))
+    }
+
+    @ViewBuilder private func sessionStatus(_ session: Session, unread: Bool) -> some View {
+        if model.online && session.state == "running" {
+            HStack(spacing: 8) {
+                if let started = session.started {
+                    Text(Date(timeIntervalSince1970: started), style: .timer)
+                        .font(theme.code(13)).monospacedDigit().minimumScaleFactor(0.5)
+                        .multilineTextAlignment(.trailing).frame(width: min(100, CGFloat(theme.values.codeSize) * 6))
+                }
+                RunningIndicator(color: accent).frame(width: 13, height: 13).accessibilityLabel("Running")
+            }
+        } else {
+            Text(!model.online ? "Unknown" : session.empty == true ? "No turns yet" :
+                    session.state == "unknown" ? "Unknown" : unread ? session.last?.label ?? "Idle" : "Idle")
+                .font(theme.ui(11.5)).foregroundStyle(unread ? accent : ink.opacity(0.73))
+        }
+    }
+}
+
+// Hovering one row must not reproject the entire tree.
+private struct MenuRowHighlight: ViewModifier {
+    @Environment(\.threadTheme) private var theme
+    @State private var hovering = false
+    let tracked: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background(theme.ink.opacity(hovering ? 0.16 : tracked ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .onHover { hovering = $0 }
     }
 }
 

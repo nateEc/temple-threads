@@ -1,9 +1,11 @@
 import Foundation
+import SQLite3
 
 @main
 struct CodexAppearanceTests {
     static func main() throws {
         try verifyThemes()
+        try verifyPicker()
         let input = #"""
         [desktop] # settings
         appearanceTheme = "system"
@@ -66,7 +68,71 @@ struct CodexAppearanceTests {
         """#
         precondition(CodexAppearance.parse(unrelated) == nil)
         precondition(CodexAppearance.parse("[desktop]\nappearanceTheme = 'light'") == .init(mode: "light"))
-        print("Codex appearance tests passed")
+        print("Codex appearance and side chat picker tests passed")
+    }
+
+    static func verifyPicker() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var db: OpaquePointer?
+        precondition(sqlite3_open(file.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let root = UUID().uuidString.lowercased(), branch = UUID().uuidString.lowercased()
+        let leaf = UUID().uuidString.lowercased(), other = UUID().uuidString.lowercased()
+        let sql = """
+        CREATE TABLE threads (id TEXT, name TEXT, title TEXT, attached_thread_parent_id TEXT,
+                              recency_at INTEGER, created_at INTEGER, thread_source TEXT);
+        INSERT INTO threads VALUES ('\(root)', 'Shop', '', NULL, 1, 1, 'user');
+        INSERT INTO threads VALUES ('\(branch)', 'Checkout', '', '\(root)', 2, 2, 'user');
+        INSERT INTO threads VALUES ('\(leaf)', 'Payments', '', '\(branch)', 4, 3, 'user');
+        INSERT INTO threads VALUES ('\(other)', 'Search', '', '\(root)', 3, 3, 'user');
+        """
+        precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        let catalog = Candidate.catalog(try CatalogEntry.read(path: file.path))
+        precondition(catalog.count { $0.matches("shop") } == 3 && catalog.count { $0.matches(root) } == 3,
+                     "Main thread search missed a nested chat")
+        let search = PickerTree(catalog, term: "payments")
+        precondition(search.items.count == 1 && search.items[leaf] != nil)
+        precondition(search.tree.rows().map(\.id) == [root, branch, leaf])
+        precondition(search.tree.rows(collapsed: [branch]).map(\.id) == [root, branch])
+        precondition(search.tree.rows().first?.descendants == [leaf])
+        let tracked = PickerTree(catalog, selected: [leaf])
+        precondition(tracked.tree.rows().map(\.id) == [root, branch, leaf])
+        precondition(tracked.items[branch] == nil && tracked.items.count == 1)
+
+        // Picking a deep leaf implicitly enables New on the root, not its direct parent.
+        let item = search.items[leaf]!
+        var draft = PickerDraft()
+        draft.select(item, checked: true, original: WatchList(), choices: catalog)
+        precondition(draft.selected == [leaf] && draft.modes == [root: .new])
+        draft.select(item, checked: false, original: WatchList(), choices: catalog)
+        precondition(draft.selected.isEmpty && draft.modes.isEmpty)
+
+        // All reaches hidden siblings, but leaves a closer override intact.
+        draft = PickerDraft()
+        draft.setMode(.manual, for: branch, choices: catalog)
+        draft.setMode(.all, for: root, choices: catalog)
+        precondition(draft.selected == [branch, other])
+        draft.setMode(nil, for: branch, choices: catalog)
+        precondition(draft.selected == [branch, leaf, other] && draft.modes == [root: .all])
+        draft.setMode(.manual, for: branch, choices: catalog)
+        draft.select(item, checked: false, original: WatchList(), choices: catalog)
+        draft.setMode(nil, for: branch, choices: catalog)
+        precondition(draft.selected == [branch, other] && draft.excluded == [leaf])
+        draft.setMode(.all, for: branch, choices: catalog)
+        precondition(draft.selected == [branch, leaf, other] && draft.excluded.isEmpty)
+
+        var list = WatchList()
+        try list.apply(original: list, selected: [branch], modes: [root: .new, branch: .manual],
+                       choices: catalog.map(\.chat), now: 2.5)
+        var restored = PickerDraft(list)
+        restored.setMode(nil, for: branch, choices: catalog)
+        precondition(restored.selected == [branch, leaf], "Preview existing descendants eligible for inherited New")
+        restored.select(item, checked: false, original: list, choices: catalog)
+        try list.apply(original: list, selected: restored.selected, modes: restored.modes, choices: catalog.map(\.chat),
+                       excluding: restored.excluded, now: 5)
+        list.reconcile(try CatalogEntry.read(path: file.path), now: 6)
+        precondition(!list.ids.contains(leaf) && list.excludedIDs.contains(leaf))
     }
 
     static func verifyThemes() throws {

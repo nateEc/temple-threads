@@ -22,6 +22,10 @@ struct Session: Decodable, Identifiable, Equatable {
     let last: Turn?
     let empty: Bool?
     var previousHistoryTurnID: String? = nil
+    var ancestors: [ThreadRef]? = nil
+    var chat: SideChat {
+        SideChat(id: id, title: title, parent: parent, group: group, ancestors: ancestors)
+    }
 }
 
 enum ServiceIssue: String, Error {

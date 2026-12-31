@@ -1,18 +1,92 @@
 import Foundation
 import SQLite3
 
+struct ThreadRef: Codable, Identifiable, Hashable {
+    let id, title: String
+}
+
 struct SideChat: Codable, Identifiable, Equatable {
     let id, title, parent, group: String
+    // Direct children and older watch lists already describe their entire path.
+    var ancestors: [ThreadRef]? = nil
+    var path: [ThreadRef] { ancestors ?? [ThreadRef(id: parent, title: group)] }
+    var root: ThreadRef { ancestors?.first ?? ThreadRef(id: parent, title: group) }
+
+    func ruleOwner(in modes: [String: WatchMode]) -> String? {
+        path.last { modes[$0.id] != nil }?.id
+    }
 
     static let file = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Temple Threads/tracked.json")
+}
+
+struct ThreadRow: Identifiable {
+    let id, title: String
+    let path: [ThreadRef]
+    let descendants: [String]
+    var depth: Int { path.count }
+    var isRoot: Bool { path.isEmpty }
+    var hasChildren: Bool { !descendants.isEmpty }
+}
+
+/// Project a flat, ordered selection onto a tree. Missing ancestors are navigation
+/// context only. They never add a session to a count, a watch, or a notification.
+struct ThreadTree {
+    private let ordered: [ThreadRow]
+
+    init(_ chats: [SideChat]) {
+        var titles = [String: String](), children = [String: [String]]()
+        var descendants = [String: [String]](), roots = [String]()
+        let tracked = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        for chat in chats where seen.insert(chat.id).inserted {
+            var path = chat.path
+            // A pre-upgrade watch may be missing from today's catalog. If its
+            // apparent root is itself watched, recover the prefix from that row.
+            if tracked[chat.root.id] != nil {
+                var visited = Set(path.map(\.id) + [chat.id])
+                while let top = path.first, let ancestor = tracked[top.id] {
+                    guard visited.isDisjoint(with: ancestor.path.map(\.id)) else { break }
+                    visited.formUnion(ancestor.path.map(\.id))
+                    path = ancestor.path + path
+                }
+            }
+            var previous: String?
+            for node in path + [ThreadRef(id: chat.id, title: chat.title)] {
+                if titles[node.id] == nil {
+                    titles[node.id] = node.title
+                    if let previous { children[previous, default: []].append(node.id) }
+                    else { roots.append(node.id) }
+                }
+                previous = node.id
+            }
+            titles[chat.id] = chat.title
+            for ancestor in path { descendants[ancestor.id, default: []].append(chat.id) }
+        }
+        var stack: [(String, [ThreadRef])] = roots.reversed().map { ($0, []) }
+        var result = [ThreadRow]()
+        while let (id, path) = stack.popLast() {
+            let title = titles[id] ?? id
+            result.append(ThreadRow(id: id, title: title, path: path, descendants: descendants[id] ?? []))
+            if let branch = children[id] {
+                let next = path + [ThreadRef(id: id, title: title)]
+                for child in branch.reversed() { stack.append((child, next)) }
+            }
+        }
+        ordered = result
+    }
+
+    func rows(collapsed: Set<String> = []) -> [ThreadRow] {
+        if collapsed.isEmpty { return ordered }
+        return ordered.filter { row in !row.path.contains { collapsed.contains($0.id) } }
+    }
 }
 
 /// Raw timestamps let the monitor skip all picker date formatting on its three-second tick.
 struct CatalogEntry {
     let chat: SideChat
     let created, active: TimeInterval
-    // Only direct children of user-created main threads inherit the default.
+    // Nil if the root is missing or is not a user-created main thread.
     var mainCreated: TimeInterval? = nil
 
     static func read(path: String = FileManager.default.homeDirectoryForCurrentUser
@@ -51,7 +125,7 @@ struct CatalogEntry {
         var entries: [Self] = []
         while true {
             let result = sqlite3_step(statement)
-            if result == SQLITE_DONE { return entries }
+            if result == SQLITE_DONE { break }
             guard result == SQLITE_ROW else { throw CocoaError(.fileReadUnknown) }
             let id = text(0).lowercased()
             let parent = text(2).lowercased()
@@ -62,6 +136,24 @@ struct CatalogEntry {
             let main = sqlite3_column_type(statement, 6) == SQLITE_NULL ? nil : sqlite3_column_double(statement, 6)
             entries.append(Self(chat: chat, created: sqlite3_column_double(statement, 5),
                                 active: sqlite3_column_double(statement, 4), mainCreated: main))
+        }
+        // All edges come from the same read. Resolve them in memory, independent
+        // of recency order, without issuing a query per chat or walking agent edges.
+        let byID = Dictionary(entries.map { ($0.chat.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return entries.compactMap { entry in
+            var path = entry.chat.path
+            var cursor = entry
+            var visited: Set<String> = [entry.chat.id]
+            while true {
+                guard visited.insert(cursor.chat.parent).inserted else { return nil }
+                guard let next = byID[cursor.chat.parent] else { break }
+                cursor = next
+                path.append(contentsOf: next.chat.path)
+            }
+            guard path.count > 1 else { return entry }
+            var chat = entry.chat
+            chat.ancestors = path.reversed()
+            return Self(chat: chat, created: entry.created, active: entry.active, mainCreated: cursor.mainCreated)
         }
     }
 }
@@ -91,34 +183,57 @@ struct WatchList: Codable, Equatable {
     private var version = 3
     // Keep this cutoff across restarts. A nil cutoff disables inheritance for future groups.
     private var newThreadsSince: TimeInterval?
+    // The first hierarchy-aware sync is a reminder boundary, not a new rule cutoff.
+    private var hierarchySince: TimeInterval?
+    private var resumedInheritance: [String: TimeInterval]?
     var watchNewThreads: Bool { newThreadsSince != nil }
     var watchingForNewChats: Bool { watchNewThreads || rules.values.contains { $0.mode != .manual } }
     private(set) var chats: [SideChat] = []
     private var rules: [String: WatchRule] = [:]
+    // Restoring inheritance must not resurrect individually unchecked chats.
+    private var inheritedExclusions: Set<String>?
+    var excludedIDs: Set<String> {
+        rules.values.reduce(into: inheritedExclusions ?? []) { $0.formUnion($1.excluded) }
+    }
     // Preserve the start of monitoring across a restart before a chat's first status poll.
     private(set) var firstEligible: [String: TimeInterval] = [:]
     var modes: [String: WatchMode] { rules.mapValues(\.mode) }
+    var newCutoffs: [String: TimeInterval] { rules.compactMapValues { $0.mode == .new ? $0.since : nil } }
     var ids: Set<String> { Set(chats.map(\.id)) }
 
     /// A missing catalog row never removes an existing watch. Only explicit deselection can do that.
     mutating func reconcile(_ entries: [CatalogEntry], now: TimeInterval = Date().timeIntervalSince1970) {
+        let activation = hierarchySince ?? now
+        hierarchySince = activation
+        let excluded = excludedIDs
         var known = Dictionary(uniqueKeysWithValues: chats.enumerated().map { ($1.id, $0) })
         for entry in entries {
             let chat = entry.chat
-            if rules[chat.parent] == nil, let since = newThreadsSince,
+            let root = chat.root.id
+            if rules[root] == nil, let since = newThreadsSince,
                let mainCreated = entry.mainCreated, mainCreated > since {
                 // Inherit the original cutoff so even the first already-finished chat is eligible.
-                rules[chat.parent] = WatchRule(mode: .new, since: since)
+                rules[root] = WatchRule(mode: .new, since: since)
             }
             if let index = known[chat.id] {
                 if chats[index] != chat { chats[index] = chat }
                 continue
             }
-            guard let rule = rules[chat.parent], rule.mode != .manual, !rule.excluded.contains(chat.id) else { continue }
+            guard !excluded.contains(chat.id),
+                  let owner = chat.path.last(where: { rules[$0.id] != nil }),
+                  let rule = rules[owner.id], rule.mode != .manual else { continue }
             let fresh = entry.created > rule.since
             guard rule.mode == .all || fresh else { continue }
-            // New chats can finish before they are discovered. Never backfill historical results in All.
-            firstEligible[chat.id] = fresh ? floor(rule.since) : now
+            // Catch short turns even across a restart, but never notify for nested
+            // history newly brought into scope by the upgrade.
+            var baseline = fresh ? floor(rule.since) : now
+            if owner.id != chat.parent && entry.created <= activation { baseline = max(baseline, activation) }
+            if let resumedInheritance {
+                for node in chat.path where node.id != owner.id {
+                    if let resumed = resumedInheritance[node.id], entry.created <= resumed { baseline = max(baseline, resumed) }
+                }
+            }
+            firstEligible[chat.id] = baseline
             known[chat.id] = chats.count
             chats.append(chat)
         }
@@ -134,7 +249,7 @@ struct WatchList: Codable, Equatable {
 
     /// Apply a draft as a delta so background discoveries and renames survive a long-open picker.
     mutating func apply(original: Self, selected: Set<String>, modes: [String: WatchMode],
-                        choices: [SideChat], watchNewThreads: Bool? = nil,
+                        choices: [SideChat], watchNewThreads: Bool? = nil, excluding: Set<String> = [],
                         now: TimeInterval = Date().timeIntervalSince1970) throws {
         guard original.newThreadsSince == newThreadsSince, original.ids.isSubset(of: ids),
               original.rules.allSatisfy({ rules[$0.key] == $0.value }) else { throw WatchError.changed }
@@ -144,22 +259,41 @@ struct WatchList: Codable, Equatable {
         let removed = original.ids.subtracting(selected)
         let added = selected.subtracting(original.ids)
         let current = ids
-        for (parent, mode) in modes where mode != (original.rules[parent]?.mode ?? .manual) {
+        let branches = Set(choices.map(\.id))
+        for id in original.rules.keys where modes[id] == nil && branches.contains(id) {
+            if resumedInheritance == nil { resumedInheritance = [:] }
+            resumedInheritance?[id] = now
+            if let removedRule = rules.removeValue(forKey: id), !removedRule.excluded.isEmpty {
+                inheritedExclusions = (inheritedExclusions ?? []).union(removedRule.excluded)
+            }
+        }
+        for (parent, mode) in modes where mode != original.rules[parent]?.mode {
             guard rules[parent] == original.rules[parent] else { throw WatchError.changed }
+            resumedInheritance?.removeValue(forKey: parent)
             // Manual is an explicit override even if the user removes the group's last chat.
-            var rule = WatchRule(mode: mode, since: now)
+            var rule = WatchRule(mode: mode, since: now, excluded: rules[parent]?.excluded ?? [])
             if mode == .all {
-                rule.excluded = Set(choices.lazy.filter { $0.parent == parent && !selected.contains($0.id) }.map(\.id))
+                rule.excluded.formUnion(choices.lazy.filter {
+                    $0.ruleOwner(in: modes) == parent && !selected.contains($0.id)
+                }.map(\.id))
             }
             rules[parent] = rule
         }
+        let activeModes = self.modes
+        let unchecked = excluding.subtracting(selected).subtracting(current)
+        for chat in choices where unchecked.contains(chat.id) {
+            if let owner = chat.ruleOwner(in: activeModes) { rules[owner]?.excluded.insert(chat.id) }
+        }
         for chat in chats where removed.contains(chat.id) {
-            if rules[chat.parent]?.mode != .manual { rules[chat.parent]?.excluded.insert(chat.id) }
+            if let owner = chat.ruleOwner(in: activeModes) { rules[owner]?.excluded.insert(chat.id) }
             firstEligible.removeValue(forKey: chat.id)
         }
         chats.removeAll { removed.contains($0.id) }
+        if !added.isEmpty {
+            inheritedExclusions?.subtract(added)
+            for key in rules.keys { rules[key]?.excluded.subtract(added) }
+        }
         for chat in choices where added.contains(chat.id) && !current.contains(chat.id) {
-            rules[chat.parent]?.excluded.remove(chat.id)
             firstEligible[chat.id] = now
             chats.append(chat)
         }
@@ -192,12 +326,21 @@ struct WatchList: Codable, Equatable {
         if migrating {
             list.version = 3
             list.newThreadsSince = now
+            list.hierarchySince = now
         }
         func valid(_ value: String) -> Bool { UUID(uuidString: value)?.uuidString.lowercased() == value }
+        func validChat(_ chat: SideChat) -> Bool {
+            let path = chat.path.map(\.id)
+            return valid(chat.id) && path.last == chat.parent && path.allSatisfy(valid)
+                && Set(path).count == path.count && !path.contains(chat.id)
+        }
         let ids = list.ids
         guard list.newThreadsSince.map({ $0 > 0 }) ?? true, ids.count == list.chats.count,
+              list.hierarchySince.map({ $0 > 0 }) ?? true,
+              list.resumedInheritance?.allSatisfy({ valid($0.key) && $0.value > 0 }) ?? true,
+              list.inheritedExclusions?.allSatisfy(valid) ?? true,
               list.firstEligible.allSatisfy({ ids.contains($0.key) && $0.value > 0 }),
-              list.chats.allSatisfy({ valid($0.id) && valid($0.parent) }),
+              list.chats.allSatisfy(validChat),
               list.rules.allSatisfy({ valid($0.key) && $0.value.since > 0 &&
                   $0.value.excluded.allSatisfy(valid) }) else { throw WatchError.invalid }
         return (list, migrating)

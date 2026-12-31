@@ -5,12 +5,16 @@ import Observation
 final class UnreadState {
     private let defaults: UserDefaults
     private let launchSecond: TimeInterval
+    private let dashboardFile: URL?
     private(set) var ids: Set<String>
 
-    init(defaults: UserDefaults = .standard, launchedAt: TimeInterval = Date().timeIntervalSince1970) {
+    init(defaults: UserDefaults = .standard, launchedAt: TimeInterval = Date().timeIntervalSince1970,
+         dashboardFile: URL? = nil) {
         self.defaults = defaults
+        self.dashboardFile = dashboardFile
         launchSecond = floor(launchedAt)
         ids = Set(defaults.stringArray(forKey: "unread") ?? [])
+        publish()
     }
 
     /// Return only this poll's new results. The caller may discard alerts without losing unread dots.
@@ -60,5 +64,12 @@ final class UnreadState {
 
     private func save() {
         defaults.set(ids.sorted(), forKey: "unread")
+        publish()
+    }
+
+    // The read-only dashboard needs only the IDs, never the notification baselines.
+    private func publish() {
+        guard let dashboardFile else { return }
+        try? JSONEncoder().encode(ids.sorted()).write(to: dashboardFile, options: .atomic)
     }
 }

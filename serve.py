@@ -13,7 +13,7 @@ import sqlite3
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
-IDENTITY = {"service": "temple-threads", "version": "1.3.4"}
+IDENTITY = {"service": "temple-threads", "version": "1.4.0"}
 CODEX = Path.home() / ".codex"
 CATALOG = CODEX / "state_5.sqlite"
 HTML = Path(__file__).with_name("index.html")
@@ -58,6 +58,35 @@ def appearance():
         return None
 
 
+def unread_ids():
+    """Unread dots are optional. Never serve the list itself or block the status poll."""
+    try:
+        ids = json.loads(TRACKED.with_name("unread.json").read_text())
+        if isinstance(ids, list) and all(isinstance(item, str) for item in ids):
+            return set(ids)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return set()
+
+
+def public_path(entry):
+    refs = entry["ancestors"]
+    if not isinstance(refs, list) or not refs:
+        raise ValueError("Invalid ancestors")
+    path = []
+    visited = {entry["id"]}
+    for ref in refs:
+        if (not isinstance(ref, dict) or not isinstance(ref.get("id"), str)
+                or not isinstance(ref.get("title"), str) or ref["id"] in visited
+                or str(UUID(ref["id"])) != ref["id"]):
+            raise ValueError("Invalid ancestor")
+        visited.add(ref["id"])
+        path.append({"id": ref["id"], "title": ref["title"]})
+    if path[-1]["id"] != entry["parent"]:
+        raise ValueError("Inconsistent parent")
+    return path
+
+
 def tracked_sessions():
     entries = json.loads(TRACKED.read_text())
     if isinstance(entries, dict):
@@ -75,6 +104,8 @@ def tracked_sessions():
         for field in ("id", "parent"):
             if str(UUID(entry[field])) != entry[field]:
                 raise ValueError("Invalid thread ID")
+        if entry.get("ancestors") is not None:
+            entry["ancestors"] = public_path(entry)
         if entry["id"] not in seen:
             yield entry
             seen.add(entry["id"])
@@ -131,6 +162,8 @@ def session(db, entry, has_completed_at, history_id=None):
         "started": row["started_at"] if row else None,
         "last": dict(last) if last else None,
     }
+    if entry.get("ancestors"):
+        result["ancestors"] = entry["ancestors"]
     if history_id and last:
         # The menu can recognize a pre-upgrade result without losing a live completion.
         prior = db.execute(
@@ -157,6 +190,10 @@ def snapshot():
             columns = {col["name"] for col in db.execute("PRAGMA table_info(thread_turns)")}
             threads = [session(db, entry, "completed_at" in columns, routes.get(entry["id"]))
                        for entry in chats]
+        unread = unread_ids()
+        for thread in threads:
+            if thread["id"] in unread:
+                thread["unread"] = True
     return {**IDENTITY, "checked": datetime.now(timezone.utc).isoformat(), "threads": threads,
             "appearance": appearance()}
 

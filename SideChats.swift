@@ -5,6 +5,7 @@ struct Candidate: Identifiable {
     let chat: SideChat
     let activity: String
     let created: String
+    let createdAt: Date?
     let details: String
     private let searchText: String
     var id: String { chat.id }
@@ -19,7 +20,8 @@ struct Candidate: Identifiable {
 
     init(chat: SideChat, date: Date?, createdAt: Date? = nil) {
         self.chat = chat
-        var info = [chat.title, chat.group]
+        self.createdAt = createdAt
+        var info = [chat.title, chat.path.map(\.title).joined(separator: " › ")]
         if let date {
             let day = date.formatted(Self.day)
             let time = date.formatted(Self.clock)
@@ -34,8 +36,9 @@ struct Candidate: Identifiable {
             info.append("Created \(createdAt.formatted(Self.day)) at \(createdAt.formatted(Self.clock))")
         } else { created = "" }
         details = (info + [chat.id]).joined(separator: "\n")
-        searchText = [chat.title, chat.group, chat.id, chat.parent,
-                      createdAt?.formatted(Self.day) ?? ""].joined(separator: "\n").lowercased()
+        let ancestry = chat.path.flatMap { [$0.title, $0.id] }
+        searchText = ([chat.title, chat.id, createdAt?.formatted(Self.day) ?? ""] + ancestry)
+            .joined(separator: "\n").lowercased()
     }
 
     func matches(_ term: String) -> Bool {
@@ -51,42 +54,112 @@ struct Candidate: Identifiable {
     }
 }
 
-struct ChatGroup: Identifiable {
-    let id: String
-    let title: String
-    let chats: [Candidate]
+/// Search and Selected keep the ancestors for context without treating them as matches.
+struct PickerTree {
+    let tree: ThreadTree
+    let items: [String: Candidate]
+    let activity: [String: String]
+    let branches: Set<String>
+    let lastChildren: Set<String>
 
-    static func grouped(_ entries: [Candidate]) -> [ChatGroup] {
-        // The query returns newest first. Keep that order for both levels.
-        let children = Dictionary(grouping: entries, by: { $0.chat.parent })
-        var seen = Set<String>()
-        return entries.compactMap { entry in
-            let parent = entry.chat.parent
-            guard seen.insert(parent).inserted, let items = children[parent] else { return nil }
-            return ChatGroup(id: parent, title: entry.chat.group, chats: items)
+    init(_ choices: [Candidate], term: String = "", selected: Set<String>? = nil) {
+        let matches = choices.filter {
+            (selected?.contains($0.id) ?? true) && (term.isEmpty || $0.matches(term))
+        }
+        items = Dictionary(matches.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        tree = ThreadTree(matches.map(\.chat))
+        let rows = tree.rows()
+        branches = Set(rows.lazy.filter(\.hasChildren).map(\.id))
+        var last: [String: String] = [:]
+        for row in rows {
+            if let parent = row.path.last { last[parent.id] = row.id }
+        }
+        lastChildren = Set(last.values)
+        // Catalog order is most recently active first, including nested results.
+        var latest: [String: String] = [:]
+        for item in matches where latest[item.chat.root.id] == nil {
+            latest[item.chat.root.id] = item.activity
+        }
+        activity = latest
+    }
+}
+
+/// Apply to the full catalog, including rows hidden by a search or collapsed parent.
+/// A closer branch override continues to own its descendants.
+struct PickerDraft {
+    private(set) var selected: Set<String>
+    private(set) var modes: [String: WatchMode]
+    private var implicitNew = Set<String>()
+    private let newCutoffs: [String: TimeInterval]
+    private(set) var excluded: Set<String>
+
+    init(_ list: WatchList = WatchList()) {
+        newCutoffs = list.newCutoffs
+        selected = list.ids
+        modes = list.modes
+        excluded = list.excludedIDs
+    }
+
+    mutating func select(_ item: Candidate, checked: Bool, original: WatchList, choices: [Candidate]) {
+        let root = item.chat.root.id
+        if checked {
+            selected.insert(item.id)
+            excluded.remove(item.id)
+            if item.chat.ruleOwner(in: modes) == nil && !original.chats.contains(where: { $0.root.id == root }) {
+                modes[root] = .new
+                implicitNew.insert(root)
+            }
+        } else {
+            selected.remove(item.id)
+            excluded.insert(item.id)
+            if implicitNew.contains(root),
+               !choices.contains(where: { $0.chat.root.id == root && selected.contains($0.id) }) {
+                modes.removeValue(forKey: root)
+                implicitNew.remove(root)
+            }
         }
     }
 
+    mutating func setMode(_ mode: WatchMode?, for parent: String, choices: [Candidate]) {
+        implicitNew.remove(parent)
+        let previous = modes
+        modes[parent] = mode
+        guard mode == .all || mode == nil else { return }
+        // Restoring inheritance only affects chats previously owned by this branch.
+        let scope = mode == nil ? previous : modes
+        for item in choices {
+            guard item.chat.ruleOwner(in: scope) == parent else { continue }
+            if mode == nil {
+                guard !excluded.contains(item.id), let owner = item.chat.ruleOwner(in: modes) else { continue }
+                // Preview the same catch-up as the next poll, while the user
+                // can still uncheck individual chats before saving.
+                if modes[owner] != .all {
+                    guard modes[owner] == .new, let cutoff = newCutoffs[owner],
+                          let created = item.createdAt, created.timeIntervalSince1970 > cutoff else { continue }
+                }
+            }
+            selected.insert(item.id)
+            excluded.remove(item.id)
+        }
+    }
 }
 
 struct SideChatPicker: View {
     @Environment(\.threadTheme) private var theme
     @Environment(UnreadState.self) private var unread
     let onLoad: ([CatalogEntry]) throws -> WatchList
-    let onSave: (WatchList, Set<String>, [String: WatchMode], [Candidate], Bool) throws -> Void
+    let onSave: (WatchList, Set<String>, [String: WatchMode], [Candidate], Bool, Set<String>) throws -> Void
     let onRead: (String) -> Void
     let close: () -> Void
     @State private var choices: [Candidate] = []
-    @State private var groups: [ChatGroup] = []
-    @State private var matchingGroups: [ChatGroup] = []
-    @State private var expanded = Set<String>()
+    @State private var catalog = PickerTree([])
+    @State private var expanded = Set(UserDefaults.standard.stringArray(forKey: "pickerExpanded") ?? [])
+    @State private var collapsedSelection = Set(UserDefaults.standard.stringArray(forKey: "pickerCollapsedSelection") ?? [])
     @State private var collapsedMatches = Set<String>()
     @State private var term = ""
     @State private var original = WatchList()
-    @State private var modes: [String: WatchMode] = [:]
+    @State private var draft = PickerDraft()
     @State private var watchNewThreads = true
-    @State private var implicitNew = Set<String>()
-    @State private var selected = Set<String>()
     @State private var search = ""
     @State private var trackedOnly = false
     @State private var position = ScrollPosition(edge: .top)
@@ -96,17 +169,17 @@ struct SideChatPicker: View {
     @FocusState private var typing: Bool
 
     private var activityWidth: CGFloat { compact ? 104 : theme.metaWidth }
+    private var selected: Set<String> { draft.selected }
+    private var modes: [String: WatchMode] { draft.modes }
 
     private func filter(_ value: String) {
         let query = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        // A pasted link can point at either level of the tree.
+        // A pasted link can point at any level of the tree.
         let normalized = query.firstMatch(of: #/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/#)
             .map { String($0.0) } ?? query
         guard normalized != term else { return }
         term = normalized
         collapsedMatches.removeAll()
-        // Rebuild in activity order using only the children that actually matched.
-        matchingGroups = term.isEmpty ? [] : ChatGroup.grouped(choices.filter { $0.matches(normalized) })
     }
 
     private func load() async {
@@ -122,17 +195,15 @@ struct SideChatPicker: View {
                 for chat in tracked where !available.contains(chat.id) {
                     catalog.append(Candidate(chat: chat, date: nil))
                 }
-                return (catalog, ChatGroup.grouped(catalog))
+                return (catalog, PickerTree(catalog))
             }.value
             choices = entries
-            groups = sections
+            catalog = sections
             term = ""
             filter(search)
             original = watchList
-            modes = watchList.modes
+            draft = PickerDraft(watchList)
             watchNewThreads = watchList.watchNewThreads
-            implicitNew.removeAll()
-            selected = Set(tracked.map(\.id))
             ready = true
             typing = true
         } catch {
@@ -142,40 +213,22 @@ struct SideChatPicker: View {
 
     private func save() {
         do {
-            try onSave(original, selected, modes, choices, watchNewThreads)
+            try onSave(original, selected, modes, choices, watchNewThreads, draft.excluded.subtracting(original.excludedIDs))
             close()
         } catch {
             message = "Could not save changes. \(error.localizedDescription)"
         }
     }
 
-    private func select(_ item: Candidate, checked: Bool) {
-        let parent = item.chat.parent
-        if checked {
-            selected.insert(item.id)
-            // Picking the first chat starts watching future siblings. Preserve a
-            // previous manual choice, including one made before this edit.
-            if modes[parent] == nil && !original.chats.contains(where: { $0.parent == parent }) {
-                modes[parent] = .new
-                implicitNew.insert(parent)
-            }
+    private func toggle(_ id: String, open: Bool) {
+        if !term.isEmpty {
+            if open { collapsedMatches.insert(id) } else { collapsedMatches.remove(id) }
+        } else if trackedOnly {
+            if open { collapsedSelection.insert(id) } else { collapsedSelection.remove(id) }
+            UserDefaults.standard.set(collapsedSelection.sorted(), forKey: "pickerCollapsedSelection")
         } else {
-            selected.remove(item.id)
-            // Undo an incidental default, but never disable an explicit rule.
-            if implicitNew.contains(parent),
-               !choices.contains(where: { $0.chat.parent == parent && selected.contains($0.id) }) {
-                modes.removeValue(forKey: parent)
-                implicitNew.remove(parent)
-            }
-        }
-    }
-
-    private func setMode(_ mode: WatchMode, for parent: String) {
-        implicitNew.remove(parent)
-        modes[parent] = mode
-        if mode == .all {
-            // A search narrows the displayed rows, not the scope of the rule.
-            selected.formUnion(choices.lazy.filter { $0.chat.parent == parent }.map(\.id))
+            if open { expanded.remove(id) } else { expanded.insert(id) }
+            UserDefaults.standard.set(expanded.sorted(), forKey: "pickerExpanded")
         }
     }
 
@@ -267,26 +320,24 @@ struct SideChatPicker: View {
         .help(selectedOnly ? "Show selected side chats (⌘2)" : "Browse main threads (⌘1)")
     }
 
-    private var tabs: some View {
+    private func tabs(matches count: Int) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: compact ? 12 : 20) {
-                tab("All threads", count: groups.count, selectedOnly: false)
+                tab("All threads", count: catalog.activity.count, selectedOnly: false)
                 tab("Selected", count: selected.count, selectedOnly: true)
             }
             Spacer(minLength: 0)
             if !term.isEmpty && (!compact || trackedOnly) {
-                let count = trackedOnly ? filteredSelection.count : matchingGroups.reduce(0) { $0 + $1.chats.count }
                 Text(count == 1 ? "1 match" : "\(count) matches")
                     .lineLimit(1).minimumScaleFactor(0.75).padding(.horizontal, 8)
             }
             if !trackedOnly {
                 Text("Auto Watch")
                     .lineLimit(1).minimumScaleFactor(0.8).frame(width: theme.watchWidth)
-                    .help("Choose which side chats to watch in each main thread")
+                    .help("Choose which side chats to watch under each thread or branch")
             }
             HStack(spacing: 5) {
                 if compact && !trackedOnly && !term.isEmpty {
-                    let count = matchingGroups.reduce(0) { $0 + $1.chats.count }
                     Text(count == 1 ? "1 match" : "\(count) matches")
                 } else {
                     Image(systemName: "clock").accessibilityHidden(true)
@@ -302,76 +353,123 @@ struct SideChatPicker: View {
         .background(alignment: .bottom) { PickerRule() }
     }
 
-    private var filteredSelection: [Candidate] {
-        choices.filter { selected.contains($0.id) && (term.isEmpty || $0.matches(term)) }
+    private func watchControl(_ row: ThreadRow) -> some View {
+        let ancestor = row.path.last { modes[$0.id] != nil }
+        let inherited = ancestor.flatMap { modes[$0.id] } ?? .manual
+        let rule = row.isRoot ? (modes[row.id] ?? .manual) : modes[row.id]
+        return WatchControl(group: row.title, mode: rule, inherited: row.isRoot ? nil : inherited) {
+            draft.setMode($0, for: row.id, choices: choices)
+        }
     }
 
-    private func choiceRow(_ item: Candidate, showParent: Bool, last: Bool = false) -> some View {
-        let checked = selected.contains(item.id)
-        let isUnread = unread.ids.contains(item.id)
-        let details = isUnread ? "Unread\n" + item.details : item.details
-        let binding = Binding<Bool>(get: { selected.contains(item.id) }, set: { select(item, checked: $0) })
-        return Button { binding.wrappedValue.toggle() } label: {
-            HStack(spacing: 0) {
-                if !showParent {
-                    BranchLine(last: last, checked: checked)
-                        .frame(width: 32).padding(.leading, 26)
-                        .accessibilityHidden(true)
+    @ViewBuilder private func branch(_ row: ThreadRow, last: Bool, open: Bool) -> some View {
+        if row.hasChildren {
+            Button { toggle(row.id, open: open) } label: {
+                DisclosureArrow(expanded: open)
+                    .frame(width: 32, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PickerRowStyle())
+            .accessibilityLabel("\(open ? "Collapse" : "Expand") \(row.title)")
+            .accessibilityValue(row.descendants.count == 1 ? "1 nested side chat" : "\(row.descendants.count) nested side chats")
+            .help(open ? "Collapse branch" : "Expand branch")
+        } else {
+            BranchLine(last: last, checked: selected.contains(row.id))
+                .frame(width: 32, height: 44)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func choiceRow(_ row: ThreadRow, item: Candidate?, last: Bool, open: Bool) -> some View {
+        let checked = selected.contains(row.id)
+        let isUnread = unread.ids.contains(row.id)
+        let hiddenUnread = !open && row.descendants.contains { unread.ids.contains($0) }
+        let path = row.path.map(\.title).joined(separator: " › ")
+        let details = (isUnread ? "Unread\n" : "") + (item?.details ?? "\(row.title)\n\(path)\n\(row.id)")
+        let showRule = !trackedOnly && catalog.branches.contains(row.id)
+        let depth = min(3, max(0, row.depth - 1))
+        let inset: CGFloat = (compact ? 6 : 26) + CGFloat(depth) * (compact ? 12 : 18)
+        return HStack(spacing: 0) {
+            branch(row, last: last, open: open).padding(.leading, inset)
+            Button {
+                if let item {
+                    draft.select(item, checked: !checked, original: original, choices: choices)
+                } else {
+                    toggle(row.id, open: open)
                 }
-                HStack(spacing: 12) {
-                    CheckBox(checked: checked)
+            } label: {
+                HStack(spacing: 10) {
+                    if item != nil {
+                        CheckBox(checked: checked)
+                    } else {
+                        Image(systemName: "arrow.turn.down.right").font(theme.caption)
+                            .foregroundStyle(theme.muted).frame(width: 16)
+                    }
                     if isUnread { Color.clear.frame(width: 8, height: 8) }
-                    VStack(alignment: .leading, spacing: 4) {
-                        MatchTitle(text: item.chat.title, term: term)
+                    VStack(alignment: .leading, spacing: 2) {
+                        MatchTitle(text: row.title, term: term)
                             .font(theme.body)
-                            .foregroundStyle(checked ? theme.strong : theme.ink)
+                            .foregroundStyle(item == nil ? theme.muted : checked ? theme.strong : theme.ink)
                             .lineLimit(1)
-                        if showParent {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.turn.down.right")
-                                MatchTitle(text: item.chat.group, term: term).lineLimit(1)
-                            }.font(theme.caption).foregroundStyle(theme.muted)
+                        if row.depth > 4 {
+                            Text(path).font(theme.caption).foregroundStyle(theme.muted)
+                                .lineLimit(1).truncationMode(.head)
+                        } else if showRule, let item, !item.created.isEmpty {
+                            Text("Created \(item.created)").font(theme.caption)
+                                .foregroundStyle(theme.muted).lineLimit(1)
                         }
+                    }
+                    if row.hasChildren {
+                        Text(row.descendants.count, format: .number)
+                            .font(theme.counter).foregroundStyle(theme.muted).monospacedDigit()
+                            .padding(.horizontal, 6).frame(height: 18)
+                            .background(theme.ink.opacity(0.08), in: Capsule())
+                            .fixedSize()
+                        if hiddenUnread { UnreadDot() }
                     }
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
-                        if !item.created.isEmpty {
+                        if showRule {
+                            Color.clear.frame(width: theme.watchWidth, height: 1)
+                        } else if let item, !item.created.isEmpty, !compact || depth < 2 {
                             Text(compact ? item.created : "Created \(item.created)")
                                 .lineLimit(1).minimumScaleFactor(0.75)
                         }
-                        activityLabel(item.activity)
+                        activityLabel(item?.activity ?? "—")
                     }
                     .font(theme.caption).monospacedDigit().foregroundStyle(theme.muted).layoutPriority(1)
                 }
                 .padding(.horizontal, 12)
-                .frame(height: showParent ? 61 : 44)
+                .frame(height: 44)
                 .background {
-                    if checked && !showParent {
+                    if checked {
                         RoundedRectangle(cornerRadius: 9).fill(theme.accent.opacity(0.072)).padding(.vertical, 2)
                     }
                 }
-                .overlay(alignment: .bottom) {
-                    if showParent { PickerRule().padding(.leading, 41).padding(.trailing, 12) }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PickerRowStyle())
+            .accessibilityLabel(details)
+            .accessibilityValue((item == nil ? "Parent" : checked ? "Selected" : "Not selected")
+                + (hiddenUnread ? ", unread nested side chats" : ""))
+            .accessibilityAddTraits(checked ? .isSelected : [])
+            .help(details)
+            .overlay(alignment: .leading) {
+                // A descendant's unread marker is informational. Only clear this row's own result.
+                if isUnread {
+                    Button { onRead(row.id) } label: {
+                        UnreadDot().frame(width: 26, height: 32).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, 29)
+                    .accessibilityLabel("Mark \(row.title) as read")
+                    .help("Mark as read")
                 }
             }
-            .frame(height: showParent ? 61 : 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PickerRowStyle(leading: showParent ? 0 : 58))
-        .accessibilityRepresentation {
-            Toggle(isOn: binding) { Text(details) }
-        }
-        .help(details)
-        .overlay(alignment: .leading) {
-            // Keep the dot's hit target separate from the selection toggle.
-            if isUnread {
-                Button { onRead(item.id) } label: {
-                    UnreadDot().frame(width: 28, height: 32).contentShape(Rectangle())
+            .overlay(alignment: .trailing) {
+                if showRule {
+                    watchControl(row).padding(.trailing, activityWidth + 12)
                 }
-                .buttonStyle(.plain)
-                .padding(.leading, (showParent ? 0 : 58) + 30)
-                .accessibilityLabel("Mark \(item.chat.title) as read")
-                .help("Mark as read")
             }
         }
     }
@@ -381,21 +479,14 @@ struct SideChatPicker: View {
             .frame(width: activityWidth - 10, alignment: .trailing).padding(.leading, 10)
     }
 
-    private func groupHeader(_ group: ChatGroup, isOpen: Bool) -> some View {
-        let count = group.chats.count
-        let marked = group.chats.count { selected.contains($0.id) }
-        let hasUnread = !isOpen && !unread.ids.isEmpty && group.chats.contains { unread.ids.contains($0.id) }
+    private func groupHeader(_ group: ThreadRow, isOpen: Bool, activity: String) -> some View {
+        let count = group.descendants.count
+        let marked = group.descendants.count { selected.contains($0) }
+        let hasUnread = !isOpen && group.descendants.contains { unread.ids.contains($0) }
         let quantity = term.isEmpty
             ? (count == 1 ? "1 chat" : "\(count) chats")
             : (count == 1 ? "1 match" : "\(count) matches")
-        let activity = group.chats.first?.activity ?? "—"
-        return Button {
-            if term.isEmpty {
-                if isOpen { expanded.remove(group.id) } else { expanded.insert(group.id) }
-            } else {
-                if isOpen { collapsedMatches.insert(group.id) } else { collapsedMatches.remove(group.id) }
-            }
-        } label: {
+        return Button { toggle(group.id, open: isOpen) } label: {
             HStack(spacing: 0) {
                 DisclosureArrow(expanded: isOpen).frame(width: 12).padding(.trailing, 12)
                 if !compact {
@@ -409,7 +500,7 @@ struct SideChatPicker: View {
                 if hasUnread { UnreadDot().padding(.leading, 6) }
                 Spacer(minLength: 10)
                 HStack(spacing: 4) {
-                    if marked > 0 {
+                    if marked > 0 && !trackedOnly {
                         Image(systemName: "checkmark").font(theme.tick)
                         Text("\(marked) / \(count)")
                     } else {
@@ -419,7 +510,7 @@ struct SideChatPicker: View {
                 .lineLimit(1).minimumScaleFactor(0.75)
                 .foregroundStyle(marked > 0 ? theme.accent : theme.muted)
                 .frame(width: compact ? 60 : 70, alignment: .trailing)
-                .padding(.trailing, (compact ? 6 : 12) + theme.watchWidth)
+                .padding(.trailing, (compact ? 6 : 12) + (trackedOnly ? 0 : theme.watchWidth))
                 activityLabel(activity)
             }
             .font(theme.caption).monospacedDigit().foregroundStyle(theme.muted)
@@ -435,13 +526,9 @@ struct SideChatPicker: View {
         .accessibilityValue(isOpen ? "Expanded" : (hasUnread ? "Collapsed, unread side chats" : "Collapsed"))
         .help(group.title + "\n" + group.id)
         .overlay(alignment: .trailing) {
-            WatchControl(
-                group: group.title,
-                count: term.isEmpty ? count : groups.first { $0.id == group.id }?.chats.count ?? count,
-                mode: modes[group.id] ?? .manual,
-                choose: { setMode($0, for: group.id) }
-            )
-            .padding(.trailing, activityWidth + 12)
+            if !trackedOnly {
+                watchControl(group).padding(.trailing, activityWidth + 12)
+            }
         }
     }
 
@@ -464,29 +551,20 @@ struct SideChatPicker: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    @ViewBuilder private var chatList: some View {
-        let sections = term.isEmpty ? groups : matchingGroups
-        let tracked = trackedOnly ? filteredSelection : []
-        if trackedOnly ? tracked.isEmpty : sections.isEmpty {
+    @ViewBuilder private func chatList(_ view: PickerTree) -> some View {
+        let collapsed = !term.isEmpty ? collapsedMatches
+            : trackedOnly ? collapsedSelection : view.branches.subtracting(expanded)
+        if view.items.isEmpty {
             emptyState
         } else {
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if trackedOnly {
-                        ForEach(tracked) { item in
-                            choiceRow(item, showParent: true)
-                        }
-                    } else {
-                        ForEach(sections) { group in
-                            let isOpen = term.isEmpty ? expanded.contains(group.id) : !collapsedMatches.contains(group.id)
-                            groupHeader(group, isOpen: isOpen)
-                            if isOpen {
-                                ForEach(group.chats) { item in
-                                    let last = item.id == group.chats.last?.id
-                                    choiceRow(item, showParent: false, last: last)
-                                        .padding(.bottom, last ? 8 : 0)
-                                }
-                            }
+                    ForEach(view.tree.rows(collapsed: collapsed)) { row in
+                        let open = !collapsed.contains(row.id)
+                        if row.isRoot {
+                            groupHeader(row, isOpen: open, activity: view.activity[row.id] ?? "—")
+                        } else {
+                            choiceRow(row, item: view.items[row.id], last: view.lastChildren.contains(row.id), open: open)
                         }
                     }
                 }
@@ -505,7 +583,7 @@ struct SideChatPicker: View {
                     .foregroundStyle(watchNewThreads ? theme.accent : theme.muted)
                 Text("Auto-watch new main threads").font(theme.tab)
                 if !compact {
-                    Text("Includes the first side chat").font(theme.caption).foregroundStyle(theme.muted)
+                    Text("Includes nested side chats").font(theme.caption).foregroundStyle(theme.muted)
                 }
                 Spacer(minLength: 4)
             }.lineLimit(1).minimumScaleFactor(0.8)
@@ -521,11 +599,9 @@ struct SideChatPicker: View {
         let previous = Set(original.chats.map(\.id))
         let additions = selected.subtracting(previous).count
         let removals = previous.subtracting(selected).count
-        let initialModes = original.modes
-        let changed = watchNewThreads != original.watchNewThreads ||
-            modes.contains { id, mode in (initialModes[id] ?? .manual) != mode }
+        let changed = watchNewThreads != original.watchNewThreads || modes != original.modes
         let dirty = additions + removals > 0 || changed
-        let count = groups.count { group in group.chats.contains { selected.contains($0.id) } }
+        let count = Set(choices.lazy.filter { selected.contains($0.id) }.map { $0.chat.root.id }).count
         let chats = selected.count == 1 ? "1 chat" : "\(selected.count) chats"
         let threads = count == 1 ? "1 thread" : "\(count) threads"
         let changes = [additions > 0 ? "\(additions) added" : nil,
@@ -563,9 +639,11 @@ struct SideChatPicker: View {
     }
 
     var body: some View {
+        let view = !trackedOnly && term.isEmpty ? catalog :
+            PickerTree(choices, term: term, selected: trackedOnly ? selected : nil)
         VStack(alignment: .leading, spacing: 0) {
             header
-            tabs
+            tabs(matches: view.items.count)
             if let message {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle")
@@ -577,7 +655,7 @@ struct SideChatPicker: View {
                 .foregroundStyle(theme.warningColor).padding(.horizontal, theme.gutter).padding(.vertical, 8)
             }
             if ready {
-                chatList
+                chatList(view)
             } else if message == nil {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach([0.54, 0.68, 0.43, 0.6], id: \.self) { fraction in
@@ -608,13 +686,15 @@ struct SideChatPicker: View {
 private struct WatchControl: View {
     @Environment(\.threadTheme) private var theme
     let group: String
-    let count: Int
-    let mode: WatchMode
-    let choose: (WatchMode) -> Void
+    let mode: WatchMode?
+    let inherited: WatchMode?
+    let choose: (WatchMode?) -> Void
     @State private var open = false
 
-    private var compactLabel: String {
-        switch mode {
+    private var effective: WatchMode { mode ?? inherited ?? .manual }
+
+    private func label(_ value: WatchMode) -> String {
+        switch value {
         case .manual: return "Manual"
         case .new: return "New"
         case .all: return "All"
@@ -624,24 +704,26 @@ private struct WatchControl: View {
     var body: some View {
         Button { open = true } label: {
             HStack(spacing: 5) {
-                if mode != .manual {
+                if mode == nil {
+                    Image(systemName: "arrow.turn.down.right").font(theme.tick)
+                } else if mode != .manual {
                     Image(systemName: "bolt.fill").font(theme.tick)
                 }
-                Text(compactLabel).lineLimit(1).minimumScaleFactor(0.78)
-                    .font(mode == .manual ? theme.caption : theme.counter)
+                Text(label(effective)).lineLimit(1).minimumScaleFactor(0.78)
+                    .font(effective == .manual ? theme.caption : theme.counter)
                 Image(systemName: "chevron.down").font(theme.tick)
             }
-            .foregroundStyle(mode == .manual ? theme.muted : theme.accent)
+            .foregroundStyle(effective == .manual ? theme.muted : theme.accent)
             .frame(width: theme.watchWidth - 12, height: 27)
-            .background((mode == .manual ? theme.ink.opacity(0.055) : theme.accent.opacity(0.11)),
+            .background((effective == .manual ? theme.ink.opacity(0.055) : theme.accent.opacity(mode == nil ? 0.05 : 0.11)),
                         in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(PickerRowStyle())
         .frame(width: theme.watchWidth)
         .accessibilityLabel("Auto Watch for \(group)")
-        .accessibilityValue(compactLabel)
-        .help("Auto Watch for \(group)")
+        .accessibilityValue((mode == nil ? "Inherited " : "") + label(effective))
+        .help("Auto Watch for \(group)" + (mode == nil ? " · Inherited from parent" : ""))
         .popover(isPresented: $open) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Auto Watch").font(theme.thread).foregroundStyle(theme.strong)
@@ -649,18 +731,23 @@ private struct WatchControl: View {
                 Text(group).font(theme.caption).foregroundStyle(theme.muted)
                     .lineLimit(1).padding(.horizontal, 10).padding(.bottom, 6)
                 PickerRule().padding(.horizontal, 10).padding(.bottom, 3)
+                if let inherited {
+                    option(nil, "Inherit · \(label(inherited))", "Follow the parent’s Auto Watch setting.")
+                }
                 option(.manual, "Manual", "Watch only the chats you select.")
                 option(.new, "New side chats", "Keep your picks and add future chats.")
-                option(.all, "All side chats", count == 1
-                    ? "Add this chat and all future chats."
-                    : "Add all \(count) chats and all future chats.")
+                option(.all, "All side chats", "Add existing and future chats at every level.")
+                PickerRule().padding(.horizontal, 10).padding(.top, 3)
+                Text("Branches with their own settings keep them.")
+                    .font(theme.caption).foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true).padding(10)
             }
             .padding(10).frame(width: 320, alignment: .leading)
             .background(theme.background)
         }
     }
 
-    private func option(_ value: WatchMode, _ title: String, _ detail: String) -> some View {
+    private func option(_ value: WatchMode?, _ title: String, _ detail: String) -> some View {
         Button {
             choose(value)
             open = false

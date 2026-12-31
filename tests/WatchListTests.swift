@@ -85,10 +85,100 @@ struct WatchListTests {
         precondition((try? WatchList.load(from: file)) == nil)
         try checkCatalog(in: root)
         try checkNewMainThreads(in: root)
-        print("Auto Watch migration, discovery, selection merge, modes, recovery and catalog passed")
+        try checkHierarchy(in: root)
+        print("Auto Watch migration, nested discovery, selection merge, branch modes, recovery and catalog passed")
     }
 
-    enum TestError: Error { case overwroteNewerVersion, missedFirstChat }
+    enum TestError: Error { case overwroteNewerVersion }
+
+    static func checkHierarchy(in root: URL) throws {
+        let folder = root.appendingPathComponent("hierarchy")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("tracked.json")
+        func id() -> String { UUID().uuidString.lowercased() }
+        let main = ThreadRef(id: id(), title: "Editor")
+        let branch = ThreadRef(id: id(), title: "Search")
+        let middle = ThreadRef(id: id(), title: "Rendering")
+        func chat(_ path: [ThreadRef], _ title: String, _ identifier: String = id()) -> SideChat {
+            SideChat(id: identifier, title: title, parent: path.last!.id, group: path.last!.title,
+                     ancestors: path.count > 1 ? path : nil)
+        }
+        let a = chat([main], branch.title, branch.id)
+        let b = chat([main, branch], middle.title, middle.id)
+        let leaf = chat([main, branch, middle], "Search")
+        let sibling = chat([main], "Sidebar")
+        let excluded = chat([main], "Ignore")
+        let old = chat([main, branch], "Older")
+        let choices = [leaf, sibling, a, b, excluded, old]
+        let entries = choices.map { CatalogEntry(chat: $0, created: $0 == old ? 80 : 120, active: 130) }
+        // The leaf is active most recently. Neither the order nor identical names
+        // should turn its parent into another top-level group.
+        let tree = ThreadTree([leaf, sibling, a, leaf])
+        let rows = tree.rows()
+        precondition(rows.map(\.id) == [main.id, a.id, b.id, leaf.id, sibling.id])
+        precondition(rows.map(\.depth) == [0, 1, 2, 3, 1])
+        precondition(rows[0].descendants == [leaf.id, sibling.id, a.id])
+        precondition(rows[1].descendants == [leaf.id] && rows[2].descendants == [leaf.id])
+        precondition(rows[3].path == [main, branch, middle])
+        precondition(tree.rows(collapsed: [a.id]).map(\.id) == [main.id, a.id, sibling.id])
+        precondition(tree.rows(collapsed: [main.id, a.id]).map(\.id) == [main.id])
+        var legacyChild = b
+        legacyChild.ancestors = nil
+        let partial = ThreadTree([legacyChild, a]).rows()
+        precondition(partial.map(\.id) == [main.id, a.id, b.id])
+        precondition(partial[0].descendants.count == 2 && partial[1].descendants == [b.id])
+
+        // A 1.3.x snapshot: preserve the original New cutoff and opt-outs, but
+        // prevent results completed before the upgrade from generating alerts.
+        let raw = Data("""
+        {"version":3,"rules":{"\(main.id)":{"mode":"new","since":100,"excluded":["\(excluded.id)"]}},
+         "chats":[{"id":"\(a.id)","title":"Search","parent":"\(main.id)","group":"Editor"}],
+         "firstEligible":{"\(a.id)":100}}
+        """.utf8)
+        try raw.write(to: file)
+        var list = try WatchList.load(from: file, now: 150)
+        list.reconcile(entries, now: 150)
+        precondition(list.chats == [a, leaf, sibling, b])
+        precondition(list.firstEligible[a.id] == 100 && list.firstEligible[sibling.id] == 100)
+        precondition(list.firstEligible[b.id] == 150 && list.firstEligible[leaf.id] == 150)
+        try list.save(to: file)
+        let backup = try Data(contentsOf: WatchList.backup(for: file))
+        precondition(raw == backup)
+        list = try WatchList.load(from: file, now: 200)
+        let new = chat([main, branch, middle], "New while closed")
+        let latest = CatalogEntry(chat: new, created: 160, active: 190)
+        list.reconcile(entries + [latest], now: 200)
+        precondition(list.ids.contains(new.id) && list.firstEligible[new.id] == 100)
+
+        // A branch override applies to descendants only. Its unchecked child
+        // stays excluded even after going back to inheritance.
+        let branchModes: [String: WatchMode] = [main.id: .new, a.id: .manual]
+        try list.apply(original: list, selected: list.ids, modes: branchModes, choices: choices, now: 201)
+        let blocked = chat([main, branch], "Blocked")
+        let missing = CatalogEntry(chat: blocked, created: 204, active: 206)
+        list.reconcile([missing], now: 205)
+        precondition(!list.ids.contains(blocked.id) && list.modes[a.id] == .manual)
+        let overrides: [String: WatchMode] = [main.id: .new, a.id: .manual, b.id: .all]
+        try list.apply(original: list, selected: list.ids.subtracting([leaf.id]), modes: overrides,
+                       choices: choices + [new], now: 206)
+        let descendant = chat([main, branch, middle], "Under All")
+        let after = CatalogEntry(chat: descendant, created: 207, active: 207)
+        list.reconcile(entries + [missing, after], now: 208)
+        precondition(list.ids.contains(descendant.id) && !list.ids.contains(leaf.id) && !list.ids.contains(blocked.id))
+        try list.apply(original: list, selected: list.ids, modes: [main.id: .new],
+                       choices: choices + [blocked, descendant, new], now: 209)
+        list.reconcile(entries + [missing, after], now: 210)
+        precondition(list.ids.contains(blocked.id) && !list.ids.contains(leaf.id))
+        precondition(list.modes == [main.id: .new] && list.excludedIDs == [leaf.id, excluded.id])
+        try list.apply(original: list, selected: list.ids.union([leaf.id]).subtracting([a.id]),
+                       modes: list.modes, choices: choices, now: 211)
+        list.reconcile(entries, now: 212)
+        precondition(!list.ids.contains(a.id) && list.ids.contains(leaf.id) && !list.excludedIDs.contains(leaf.id))
+        precondition(ThreadTree(list.chats).rows().first?.descendants.count == list.chats.count)
+        // Removing an override can bring old chats into scope: establish a safe
+        // baseline rather than surfacing a result from the manual interval.
+        precondition(list.firstEligible[blocked.id]! >= 209)
+    }
 
     static func checkNewMainThreads(in root: URL) throws {
         let folder = root.appendingPathComponent("new-mains")
@@ -123,7 +213,8 @@ struct WatchListTests {
         let first = add("First", 100510, main)
         add("Older chat moved here", 99000, main)
         add("First chat under old main", 101000, old)
-        add("Nested", 110000, first)
+        let nested = add("Nested", 110000, first)
+        let deeper = add("Deeper", 111000, nested)
         add("Missing parent", 110000, UUID().uuidString.lowercased())
         add("Agent parent", 110000, add("Agent", 105000, source: "subagent"))
         // Both the new main thread and its first quick turn appeared while the app was closed.
@@ -134,8 +225,12 @@ struct WatchListTests {
         var list = try WatchList.load(from: file, now: 201)
         precondition(picker == list)
         list.reconcile(catalog, now: 201)
-        guard list.chats.map(\.id) == [first], list.modes == [main: .new], list.firstEligible[first] == 100
-        else { throw TestError.missedFirstChat }
+        guard list.ids == [first, nested, deeper], list.modes == [main: .new],
+              list.firstEligible[first] == 100, list.firstEligible[deeper] == 100
+        else {
+            print("New must discover all three levels even if the app was closed. Found \(list.chats.count) chats.")
+            exit(1)
+        }
         let unchanged = list
         try list.apply(original: draft, selected: [], modes: [:], choices: [], now: 201)
         precondition(list == unchanged)
@@ -193,5 +288,26 @@ struct WatchListTests {
         precondition(sqlite3_exec(db, "ALTER TABLE threads ADD created_at_ms INTEGER; UPDATE threads SET created_at_ms=13789", nil,nil,nil) == SQLITE_OK)
         let accurate = try CatalogEntry.read(path: path)
         precondition(accurate.count == 1 && accurate[0].created == 13.789)
+        // A corrupt cycle elsewhere in the catalog must never hang a poll or
+        // disrupt valid descendants. Exercise paths deeper than the UI indent cap.
+        let x = UUID().uuidString.lowercased(), y = UUID().uuidString.lowercased()
+        var insert = """
+        INSERT INTO threads VALUES ('\(x)', 'X', '', '\(y)', 1, 1, 'user', 0);
+        INSERT INTO threads VALUES ('\(y)', 'Y', '', '\(x)', 1, 1, 'user', 0);
+        """
+        var parent = child
+        for depth in 2...120 {
+            let next = UUID().uuidString.lowercased()
+            insert += "INSERT INTO threads VALUES ('\(next)', 'Chat', '', '\(parent)', \(depth), 1, 'user', 0);"
+            parent = next
+        }
+        precondition(sqlite3_exec(db, insert, nil, nil, nil) == SQLITE_OK)
+        let deep = try CatalogEntry.read(path: path)
+        precondition(deep.count == 120)
+        let leaf = deep.first { $0.chat.id == parent }!
+        precondition(leaf.chat.path.count == 120 && leaf.chat.root.id == group && leaf.mainCreated == 13.789)
+        let tree = ThreadTree(deep.map(\.chat))
+        precondition(tree.rows().last?.id == parent && tree.rows().first?.descendants.count == 120)
+        precondition(tree.rows(collapsed: [child]).map(\.id) == [group, child])
     }
 }

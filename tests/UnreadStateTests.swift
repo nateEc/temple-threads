@@ -89,14 +89,36 @@ struct UnreadStateTests {
             precondition(state.ingest([result], firstEligible: [:]) == [result])
             precondition(state.ingest([result], firstEligible: [:]).isEmpty)
         }
-        let ok = Data(#"{"service":"temple-threads","version":"1.3.4","threads":[]}"#.utf8)
-        let busy = Data(#"{"service":"temple-threads","version":"1.3.4","error":"history_busy"}"#.utf8)
-        let alien = Data(#"{"service":"other","version":"1.3.4","threads":[]}"#.utf8)
-        precondition((try? Snapshot.decode(ok, status: 200, version: "1.3.4"))?.threads == [])
-        do { _ = try Snapshot.decode(busy, status: 503, version: "1.3.4"); preconditionFailure() }
+        let ok = Data(#"{"service":"temple-threads","version":"1.4.0","threads":[]}"#.utf8)
+        let busy = Data(#"{"service":"temple-threads","version":"1.4.0","error":"history_busy"}"#.utf8)
+        let alien = Data(#"{"service":"other","version":"1.4.0","threads":[]}"#.utf8)
+        precondition((try? Snapshot.decode(ok, status: 200, version: "1.4.0"))?.threads == [])
+        do { _ = try Snapshot.decode(busy, status: 503, version: "1.4.0"); preconditionFailure() }
         catch { precondition(error as? ServiceIssue == .historyBusy) }
-        precondition((try? Snapshot.decode(alien, status: 200, version: "1.3.4")) == nil)
-        precondition((try? Snapshot.decode(ok, status: 200, version: "1.3.3")) == nil)
+        precondition((try? Snapshot.decode(alien, status: 200, version: "1.4.0")) == nil)
+        precondition((try? Snapshot.decode(ok, status: 200, version: "1.3.4")) == nil)
+        let nested = Data(#"""
+        {"service":"temple-threads","version":"1.4.0","threads":[
+          {"id":"nested","title":"Search","parent":"side","group":"Search","state":"idle",
+           "ancestors":[{"id":"main","title":"Shop"},{"id":"side","title":"Search"}],
+           "last":{"id":"historical","status":"completed","completed":15}}
+        ]}
+        """#.utf8)
+        let chats = try! Snapshot.decode(nested, status: 200, version: "1.4.0").threads
+        precondition(chats[0].chat.path.map(\.id) == ["main", "side"])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        state = UnreadState(defaults: defaults, dashboardFile: file)
+        func published() -> Set<String> {
+            try! JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: file))
+        }
+        precondition(published() == state.ids)
+        precondition(state.ingest(chats, firstEligible: ["nested": 20]).isEmpty)
+        precondition(!published().contains("nested"))
+        precondition(state.ingest([status("nested", "fresh-result")], firstEligible: ["nested": 20]).count == 1)
+        precondition(published() == state.ids && published().contains("nested"))
+        state.markRead("nested")
+        precondition(published() == state.ids && !published().contains("nested"))
         print("Unread state, short first turns, catch-up and service identity tests passed")
     }
 }
