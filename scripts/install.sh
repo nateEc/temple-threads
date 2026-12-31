@@ -110,13 +110,29 @@ while True:
 PY_READY
 }
 
+# bootout can return before launchd frees the label, or race with a job
+# disappearing. Check for removal before bootstrapping either version.
+stop_job() {
+    local target="$1" detail result=0 attempt
+    detail=$(launchctl bootout "$target" 2>&1) || result=$?
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        if ! launchctl print "$target" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "Timed out removing $target. $detail" >&2
+    if ((result != 0)); then return "$result"; fi
+    return 1
+}
+
 # Keep the old app and both agents until the new pair is ready.
 rollback() {
     trap - EXIT
     echo "Installation failed. Restoring the previous installation from $stage." >&2
     for label in "$ui" "$dashboard"; do
         if [[ ! -f "$stage/$label.plist" ]] && launchctl print "$domain/$label" >/dev/null 2>&1; then
-            launchctl bootout "$domain/$label"
+            stop_job "$domain/$label"
         fi
     done
     if [[ ! -d "$stage/new.app" ]]; then
@@ -147,7 +163,7 @@ for label in "$ui" "$dashboard"; do
         cp -p "$agents/$label.plist" "$stage/$label.backup"
     fi
     if launchctl print "$domain/$label" >/dev/null 2>&1; then
-        launchctl bootout "$domain/$label"
+        stop_job "$domain/$label"
         touch "$stage/$label.stopped"
     fi
 done

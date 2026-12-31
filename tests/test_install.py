@@ -50,19 +50,34 @@ class InstallTests(unittest.TestCase):
             (self.bin / name).symlink_to(shutil.which(name))
         self.stub("build.sh", "mkdir -p 'build/Temple Threads.app/Contents'")
         self.stub("codesign", "exit 0")
+        self.stub("sleep", "exit 0")
         self.stub("ditto", 'cp -R "$1" "$2"')
         self.stub("plutil", 'case "$2" in CFBundleIdentifier) echo com.local.temple-threads;; *) echo 1.4.1;; esac')
         self.stub("launchctl", """
+        job="$HOME/${2##*/}"
         case "$1" in
             print)
+                if [[ -f "$job.stopped" ]]; then exit 113; fi
+                if [[ -f "$job.draining" ]]; then mv "$job.draining" "$job.stopped"; fi
                 [[ "$2" == */com.local.temple-threads ]] && pid=456 || pid=123
                 if [[ $pid == 456 && $SCENARIO == ui-down ]]; then exit 1; fi
                 printf '    state = running\\n    pid = %s\\n' "$pid";;
             bootstrap)
+                job="$HOME/${3##*/}"
+                job="${job%.plist}"
+                if [[ -f "$job.draining" ]]; then echo "still unloading" >&2; exit 5; fi
+                rm -f "$job.stopped"
                 if [[ "$3" == */com.local.temple-threads.plist && ! -f "$HOME/Applications/Temple Threads.app/old" ]]; then
                     echo migrated > "$HOME/Library/Application Support/Temple Threads/tracked.json"
+                    if [[ $SCENARIO == vanished ]]; then echo "UI startup failed" >&2; exit 5; fi
                 fi;;
-            bootout) exit 0;;
+            bootout)
+                if [[ $SCENARIO == stuck ]]; then echo "bootout refused" >&2; exit 5; fi
+                if [[ $SCENARIO == delayed ]]; then touch "$job.draining"; exit 0; fi
+                touch "$job.stopped"
+                if [[ $SCENARIO == vanished && ! -f "$HOME/Applications/Temple Threads.app/old" ]]; then
+                    echo "No such process" >&2; exit 3
+                fi;;
             *) exit 1;;
         esac""")
         self.app = self.home / "Applications/Temple Threads.app"
@@ -89,7 +104,7 @@ class InstallTests(unittest.TestCase):
         result = subprocess.run(["/bin/bash", str(install)], capture_output=True, text=True,
                                 env=dict(HOME=str(self.home), PATH=str(self.bin), SCENARIO=scenario),
                                 timeout=12)
-        if scenario == "ok":
+        if scenario in ("ok", "delayed"):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Installed ", result.stdout)
             self.assertFalse((self.app / "old").exists())
@@ -101,10 +116,20 @@ class InstallTests(unittest.TestCase):
             self.assertTrue((self.app / "old").exists(), result.stderr)
             self.assertEqual(self.agent.read_text(), "old job")
             self.assertEqual(self.tracked.read_text(), "[]")
+            self.assertFalse((self.home / "com.local.codex-four-thread-dashboard.stopped").exists())
         return result.stderr
 
     def test_healthy_jobs_without_codex_database(self):
         self.install("ok")
+
+    def test_wait_for_delayed_job_removal_before_bootstrap(self):
+        self.install("delayed")
+
+    def test_rollback_when_job_vanishes_between_print_and_bootout(self):
+        self.assertIn("UI startup failed", self.install("vanished"))
+
+    def test_bootout_failure_with_registered_job_aborts_install(self):
+        self.assertIn("bootout refused", self.install("stuck"))
 
     def test_wrong_dashboard_pid(self):
         self.assertIn("8764", self.install("wrong-pid"))
